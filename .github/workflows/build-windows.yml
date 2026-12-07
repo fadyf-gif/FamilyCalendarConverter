@@ -46,11 +46,7 @@ jobs:
           move_file "test_calendar_converter.py" "tests/test_calendar_converter.py"
           move_file "app.ico" "app/resources/app.ico"
 
-          if [ -f "build-windows.yml" ] && [ ! -f ".github/workflows/build-windows.yml" ]; then
-            mv -f "build-windows.yml" ".github/workflows/build-windows.yml"
-          fi
-
-          rm -f __init__.py "__init__ (1).py" "__init__ (2).py" "__init__ (3).py" "__init__ (4).py"
+          rm -f __init__.py "__init__ (1).py" "__init__ (2).py" "__init__ (3).py" "__init__ (4).py" "__init__ (5).py"
 
           touch app/__init__.py
           touch app/extraction/__init__.py
@@ -102,17 +98,38 @@ jobs:
 
       - name: Locate and bundle Tesseract OCR
         run: |
-          $candidates = @(
+          $found = $null
+
+          $standardPaths = @(
             "C:\Program Files\Tesseract-OCR",
             "C:\Program Files (x86)\Tesseract-OCR"
           )
 
-          $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          foreach ($path in $standardPaths) {
+            if (Test-Path (Join-Path $path "tesseract.exe")) {
+              $found = $path
+              break
+            }
+          }
 
           if (-not $found) {
-            $command = Get-Command tesseract -ErrorAction SilentlyContinue
+            $command = Get-Command tesseract.exe -ErrorAction SilentlyContinue
             if ($command) {
               $found = Split-Path $command.Source
+            }
+          }
+
+          if (-not $found) {
+            $chocoFile = Get-ChildItem -Path "C:\ProgramData\chocolatey\lib" -Recurse -Filter "tesseract.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($chocoFile) {
+              $found = Split-Path $chocoFile.FullName
+            }
+          }
+
+          if (-not $found) {
+            $programFile = Get-ChildItem -Path "C:\Program Files", "C:\Program Files (x86)" -Recurse -Filter "tesseract.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($programFile) {
+              $found = Split-Path $programFile.FullName
             }
           }
 
@@ -120,6 +137,8 @@ jobs:
             Write-Error "Tesseract OCR was not found after installation."
             exit 1
           }
+
+          Write-Host "Tesseract OCR found at: $found"
 
           $target = "app\resources\ocr"
           New-Item -ItemType Directory -Force -Path $target | Out-Null
@@ -130,12 +149,19 @@ jobs:
             exit 1
           }
 
+          New-Item -ItemType Directory -Force -Path "$target\tessdata" | Out-Null
+
+          if (-not (Test-Path "$target\tessdata\eng.traineddata")) {
+            Write-Host "Downloading English OCR language data..."
+            Invoke-WebRequest -Uri "https://github.com/tesseract-ocr/tessdata_fast/raw/main/eng.traineddata" -OutFile "$target\tessdata\eng.traineddata"
+          }
+
           if (-not (Test-Path "$target\tessdata\eng.traineddata")) {
             Write-Error "English OCR language data was not found."
             exit 1
           }
 
-          Write-Host "Tesseract OCR bundled successfully from $found"
+          Write-Host "Tesseract OCR and English language data bundled successfully."
         shell: pwsh
 
       - name: Run automated tests
