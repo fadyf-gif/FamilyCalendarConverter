@@ -181,12 +181,12 @@ jobs:
             exit 1
           }
 
-          if (-not (Test-Path "dist\FamilyCalendarConverter\ocr\tesseract.exe")) {
+          if (-not (Test-Path "dist\FamilyCalendarConverter\_internal\ocr\tesseract.exe")) {
             Write-Error "Bundled OCR executable is missing from the build output."
             exit 1
           }
 
-          if (-not (Test-Path "dist\FamilyCalendarConverter\ocr\tessdata\eng.traineddata")) {
+          if (-not (Test-Path "dist\FamilyCalendarConverter\_internal\ocr\tessdata\eng.traineddata")) {
             Write-Error "Bundled English OCR data is missing from the build output."
             exit 1
           }
