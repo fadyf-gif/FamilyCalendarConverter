@@ -18,8 +18,9 @@ MONTH_DAY_YEAR = re.compile(r"\b([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})\b")
 DAY_MONTH_YEAR = re.compile(r"\b(\d{1,2})\s+([A-Za-z]{3,9})\.?,?\s+(\d{4})\b")
 SLASH_DATE = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b")
 DASH_DATE = re.compile(r"\b(\d{1,2})-(\d{1,2})-(\d{4})\b")
+
 TIME_PATTERN = re.compile(
-    r"\b(\d{1,2})(?::(\d{2}))?\s*([ap]\.?m\.?)?\b",
+    r"(?:(\d{1,2}):(\d{2})\s*([ap]\.?m\.?)?)|(?:(\d{1,2})\s*([ap]\.?m\.?))",
     re.IGNORECASE,
 )
 
@@ -107,17 +108,37 @@ def parse_time(text: str) -> Optional[time]:
     if not match:
         return None
 
-    return build_time(match.group(1), match.group(2), match.group(3))
+    if match.group(1) is not None:
+        return build_time(match.group(1), match.group(2), match.group(3))
+
+    return build_time(match.group(4), "0", match.group(5))
 
 
 def parse_time_range(text: str) -> tuple[Optional[time], Optional[time]]:
-    matches = TIME_PATTERN.findall(text)
+    matches = [
+        match
+        for match in TIME_PATTERN.finditer(text)
+        if match.group(1) is not None or match.group(4) is not None
+    ]
 
     if len(matches) >= 2:
-        return build_time(*matches[0]), build_time(*matches[1])
+        first = matches[0]
+        second = matches[1]
+
+        if first.group(1) is not None:
+            start = build_time(first.group(1), first.group(2), first.group(3))
+        else:
+            start = build_time(first.group(4), "0", first.group(5))
+
+        if second.group(1) is not None:
+            end = build_time(second.group(1), second.group(2), second.group(3))
+        else:
+            end = build_time(second.group(4), "0", second.group(5))
+
+        return start, end
 
     if len(matches) == 1:
-        return build_time(*matches[0]), None
+        return parse_time(text), None
 
     return None, None
 
