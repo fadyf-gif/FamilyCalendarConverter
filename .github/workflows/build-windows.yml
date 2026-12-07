@@ -1,0 +1,181 @@
+name: Build Windows Application
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out project
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Reorganize uploaded files into folders
+        run: |
+          set -e
+          mkdir -p app/extraction app/export app/ui app/resources tests .github/workflows
+
+          move_file() {
+            if [ -f "$1" ]; then
+              mv -f "$1" "$2"
+              echo "Moved $1 to $2"
+            else
+              echo "WARNING: $1 was not found."
+            fi
+          }
+
+          move_file "main.py" "app/main.py"
+          move_file "models.py" "app/models.py"
+          move_file "settings.py" "app/settings.py"
+          move_file "date_parser.py" "app/extraction/date_parser.py"
+          move_file "document_reader.py" "app/extraction/document_reader.py"
+          move_file "event_extractor.py" "app/extraction/event_extractor.py"
+          move_file "duplicates.py" "app/extraction/duplicates.py"
+          move_file "csv_exporter.py" "app/export/csv_exporter.py"
+          move_file "ics_exporter.py" "app/export/ics_exporter.py"
+          move_file "main_window.py" "app/ui/main_window.py"
+          move_file "test_calendar_converter.py" "tests/test_calendar_converter.py"
+          move_file "app.ico" "app/resources/app.ico"
+
+          if [ -f "build-windows.yml" ] && [ ! -f ".github/workflows/build-windows.yml" ]; then
+            mv -f "build-windows.yml" ".github/workflows/build-windows.yml"
+          fi
+
+          rm -f __init__.py "__init__ (1).py" "__init__ (2).py" "__init__ (3).py" "__init__ (4).py"
+
+          touch app/__init__.py
+          touch app/extraction/__init__.py
+          touch app/export/__init__.py
+          touch app/ui/__init__.py
+          touch tests/__init__.py
+
+          cat > app/resources/__init__.py <<'EOF'
+          from __future__ import annotations
+
+          import sys
+          from pathlib import Path
+
+
+          def get_resource_path(relative_path: str) -> Path:
+              if hasattr(sys, "_MEIPASS"):
+                  base = Path(sys._MEIPASS)
+              else:
+                  base = Path(__file__).resolve().parents[1]
+
+              return base / relative_path
+
+
+          def get_bundled_ocr_directory() -> Path:
+              return get_resource_path("ocr")
+
+
+          def get_bundled_tesseract_path() -> Path:
+              return get_bundled_ocr_directory() / "tesseract.exe"
+
+
+          def get_bundled_tessdata_directory() -> Path:
+              return get_bundled_ocr_directory() / "tessdata"
+          EOF
+
+          echo "Project folders were reorganized."
+        shell: bash
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pyinstaller
+
+      - name: Install Tesseract OCR
+        run: |
+          choco install tesseract -y --no-progress
+        shell: pwsh
+
+      - name: Locate and bundle Tesseract OCR
+        run: |
+          $candidates = @(
+            "C:\Program Files\Tesseract-OCR",
+            "C:\Program Files (x86)\Tesseract-OCR"
+          )
+
+          $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+          if (-not $found) {
+            $command = Get-Command tesseract -ErrorAction SilentlyContinue
+            if ($command) {
+              $found = Split-Path $command.Source
+            }
+          }
+
+          if (-not $found) {
+            Write-Error "Tesseract OCR was not found after installation."
+            exit 1
+          }
+
+          $target = "app\resources\ocr"
+          New-Item -ItemType Directory -Force -Path $target | Out-Null
+          Copy-Item -Path "$found\*" -Destination $target -Recurse -Force
+
+          if (-not (Test-Path "$target\tesseract.exe")) {
+            Write-Error "tesseract.exe was not copied into the application resources."
+            exit 1
+          }
+
+          if (-not (Test-Path "$target\tessdata\eng.traineddata")) {
+            Write-Error "English OCR language data was not found."
+            exit 1
+          }
+
+          Write-Host "Tesseract OCR bundled successfully from $found"
+        shell: pwsh
+
+      - name: Run automated tests
+        run: |
+          python -m unittest discover -s tests -v
+
+      - name: Build Windows application
+        run: |
+          python -m PyInstaller --clean --noconfirm build_windows.spec
+
+      - name: Verify build output
+        run: |
+          $exe = "dist\FamilyCalendarConverter\FamilyCalendarConverter.exe"
+
+          if (-not (Test-Path $exe)) {
+            Write-Error "Expected executable was not created: $exe"
+            exit 1
+          }
+
+          if (-not (Test-Path "dist\FamilyCalendarConverter\ocr\tesseract.exe")) {
+            Write-Error "Bundled OCR executable is missing from the build output."
+            exit 1
+          }
+
+          if (-not (Test-Path "dist\FamilyCalendarConverter\ocr\tessdata\eng.traineddata")) {
+            Write-Error "Bundled English OCR data is missing from the build output."
+            exit 1
+          }
+
+          Write-Host "Windows application build output verified."
+        shell: pwsh
+
+      - name: Create downloadable ZIP
+        run: |
+          Compress-Archive -Path "dist\FamilyCalendarConverter\*" -DestinationPath "FamilyCalendarConverter-Windows.zip" -Force
+
+      - name: Upload Windows application
+        uses: actions/upload-artifact@v4
+        with:
+          name: FamilyCalendarConverter-Windows
+          path: FamilyCalendarConverter-Windows.zip
+          if-no-files-found: error
+          retention-days: 30
