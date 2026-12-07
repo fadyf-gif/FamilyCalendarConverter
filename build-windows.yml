@@ -1,0 +1,122 @@
+name: Build Windows Application
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out project
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pyinstaller
+
+      - name: Install Tesseract OCR
+        run: |
+          choco install tesseract -y --no-progress
+        shell: pwsh
+
+      - name: Locate Tesseract installation
+        id: tesseract
+        run: |
+          $candidates = @(
+            "C:\Program Files\Tesseract-OCR",
+            "C:\Program Files (x86)\Tesseract-OCR"
+          )
+
+          $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+          if (-not $found) {
+            $found = (Get-Command tesseract -ErrorAction SilentlyContinue).Source
+            if ($found) {
+              $found = Split-Path $found
+            }
+          }
+
+          if (-not $found) {
+            Write-Error "Tesseract OCR was not found after installation."
+            exit 1
+          }
+
+          Write-Host "Tesseract found at: $found"
+          "TESSERACT_DIR=$found" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        shell: pwsh
+
+      - name: Bundle OCR files
+        run: |
+          $target = "app\resources\ocr"
+          New-Item -ItemType Directory -Force -Path $target | Out-Null
+
+          Copy-Item -Path "$env:TESSERACT_DIR\*" -Destination $target -Recurse -Force
+
+          if (-not (Test-Path "$target\tesseract.exe")) {
+            Write-Error "tesseract.exe was not copied into the application resources."
+            exit 1
+          }
+
+          if (-not (Test-Path "$target\tessdata\eng.traineddata")) {
+            Write-Error "English OCR language data was not found."
+            exit 1
+          }
+
+          Write-Host "OCR files bundled successfully."
+        shell: pwsh
+
+      - name: Run automated tests
+        run: |
+          python -m unittest discover -s tests -v
+
+      - name: Build Windows application
+        run: |
+          python -m PyInstaller --clean --noconfirm build_windows.spec
+
+      - name: Verify build output
+        run: |
+          $exe = "dist\FamilyCalendarConverter\FamilyCalendarConverter.exe"
+
+          if (-not (Test-Path $exe)) {
+            Write-Error "Expected executable was not created: $exe"
+            exit 1
+          }
+
+          if (-not (Test-Path "dist\FamilyCalendarConverter\ocr\tesseract.exe")) {
+            Write-Error "Bundled OCR executable is missing from the build output."
+            exit 1
+          }
+
+          if (-not (Test-Path "dist\FamilyCalendarConverter\ocr\tessdata\eng.traineddata")) {
+            Write-Error "Bundled English OCR data is missing from the build output."
+            exit 1
+          }
+
+          Write-Host "Windows application build output verified."
+        shell: pwsh
+
+      - name: Create downloadable ZIP
+        run: |
+          Compress-Archive `
+            -Path "dist\FamilyCalendarConverter\*" `
+            -DestinationPath "FamilyCalendarConverter-Windows.zip" `
+            -Force
+
+      - name: Upload Windows application
+        uses: actions/upload-artifact@v4
+        with:
+          name: FamilyCalendarConverter-Windows
+          path: FamilyCalendarConverter-Windows.zip
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,599 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Optional
+
+from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QStatusBar,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from app.models import EventCategory, ExtractedEvent
+from app.resources import get_resource_path
+from app.settings import AppSettings, EXPORT_DIR
+from app.extraction.date_parser import parse_date, parse_time
+from app.extraction.document_reader import read_document
+from app.extraction.event_extractor import extract_events
+from app.extraction.duplicates import find_duplicates
+from app.export.ics_exporter import export_ics
+from app.export.csv_exporter import export_csv
+
+
+class ExtractionWorker(QThread):
+    finished = Signal(list)
+    failed = Signal(str)
+    progress = Signal(str)
+
+    def __init__(self, files: list[Path], settings: AppSettings) -> None:
+        super().__init__()
+        self.files = files
+        self.settings = settings
+
+    def run(self) -> None:
+        try:
+            events: list[ExtractedEvent] = []
+
+            for file_path in self.files:
+                self.progress.emit(f"Reading {file_path.name}...")
+
+                result = read_document(
+                    file_path,
+                    self.settings.get("tesseract_path", ""),
+                    self.settings.get("ocr_language", "eng"),
+                )
+
+                self.progress.emit(
+                    f"Extracting events from {file_path.name}..."
+                )
+
+                events.extend(
+                    extract_events(
+                        result.pages,
+                        str(file_path),
+                        self.settings.get("preferred_date_format", "auto"),
+                    )
+                )
+
+            self.finished.emit(events)
+
+        except Exception as error:
+            self.failed.emit(str(error))
+
+
+class MainWindow(QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self.settings = AppSettings()
+        self.events: list[ExtractedEvent] = []
+        self.worker: Optional[ExtractionWorker] = None
+
+        self.setWindowTitle("Family Calendar Converter")
+        self.setWindowIcon(QIcon(str(get_resource_path("app.ico"))))
+        self.resize(1300, 820)
+        self.setStatusBar(QStatusBar())
+
+        tabs = QTabWidget()
+        self.setCentralWidget(tabs)
+
+        tabs.addTab(self.build_upload_page(), "1. Upload")
+        tabs.addTab(self.build_review_page(), "2. Review events")
+        tabs.addTab(self.build_export_page(), "3. Export")
+        tabs.addTab(self.build_settings_page(), "Settings")
+
+    def build_upload_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        heading = QLabel("Add school calendars, schedules, and family documents")
+        heading.setStyleSheet("font-size: 20px; font-weight: 600;")
+        layout.addWidget(heading)
+
+        explanation = QLabel(
+            "Supported files: PDF, scanned PDF, DOCX, XLSX, XLS, CSV, JPG, and PNG.\n"
+            "Your documents stay on this computer."
+        )
+        explanation.setWordWrap(True)
+        layout.addWidget(explanation)
+
+        self.file_list = QTableWidget(0, 2)
+        self.file_list.setHorizontalHeaderLabels(["Selected file", "Status"])
+        self.file_list.horizontalHeader().setStretchLastSection(True)
+        self.file_list.setColumnWidth(0, 760)
+        layout.addWidget(self.file_list)
+
+        buttons = QHBoxLayout()
+        add_files = QPushButton("Add files")
+        remove_selected = QPushButton("Remove selected")
+        extract = QPushButton("Extract events")
+
+        add_files.clicked.connect(self.choose_files)
+        remove_selected.clicked.connect(self.remove_selected_files)
+        extract.clicked.connect(self.start_extraction)
+
+        buttons.addWidget(add_files)
+        buttons.addWidget(remove_selected)
+        buttons.addStretch()
+        buttons.addWidget(extract)
+        layout.addLayout(buttons)
+
+        return page
+
+    def build_review_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        controls = QHBoxLayout()
+
+        self.search_box = QLineEdit()
+        self.search_box.setPlaceholderText(
+            "Search event title, location, or description"
+        )
+        self.search_box.textChanged.connect(self.refresh_event_table)
+
+        self.category_filter = QComboBox()
+        self.category_filter.addItem("All categories", "")
+
+        for category in EventCategory:
+            self.category_filter.addItem(category.value, category.value)
+
+        self.category_filter.currentIndexChanged.connect(self.refresh_event_table)
+
+        self.review_filter = QCheckBox("Show only events needing review")
+        self.review_filter.stateChanged.connect(self.refresh_event_table)
+
+        controls.addWidget(QLabel("Search:"))
+        controls.addWidget(self.search_box, 1)
+        controls.addWidget(QLabel("Category:"))
+        controls.addWidget(self.category_filter)
+        controls.addWidget(self.review_filter)
+        layout.addLayout(controls)
+
+        self.event_table = QTableWidget(0, 10)
+        self.event_table.setHorizontalHeaderLabels(
+            [
+                "Approved", "Title", "Start date", "End date", "Start time",
+                "End time", "All day", "Location", "Category", "Warnings",
+            ]
+        )
+        self.event_table.horizontalHeader().setStretchLastSection(True)
+        self.event_table.setSelectionBehavior(
+            QTableWidget.SelectionBehavior.SelectRows
+        )
+        self.event_table.itemChanged.connect(self.on_event_table_changed)
+        layout.addWidget(self.event_table)
+
+        actions = QHBoxLayout()
+
+        add_event = QPushButton("Add event")
+        delete_event = QPushButton("Delete selected")
+        approve_all = QPushButton("Approve all")
+        unapprove_all = QPushButton("Unapprove all")
+        find_duplicates = QPushButton("Check duplicates")
+
+        add_event.clicked.connect(self.add_manual_event)
+        delete_event.clicked.connect(self.delete_selected_events)
+        approve_all.clicked.connect(lambda: self.set_all_approved(True))
+        unapprove_all.clicked.connect(lambda: self.set_all_approved(False))
+        find_duplicates.clicked.connect(self.review_duplicates)
+
+        for button in (
+            add_event,
+            delete_event,
+            approve_all,
+            unapprove_all,
+            find_duplicates,
+        ):
+            actions.addWidget(button)
+
+        actions.addStretch()
+        layout.addLayout(actions)
+
+        return page
+
+    def build_export_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        heading = QLabel("Export approved events")
+        heading.setStyleSheet("font-size: 20px; font-weight: 600;")
+        layout.addWidget(heading)
+
+        self.calendar_selector = QComboBox()
+        self.calendar_selector.addItem("One combined calendar", "combined")
+
+        for calendar in self.settings.get("calendars", []):
+            self.calendar_selector.addItem(calendar["name"], calendar["name"])
+
+        self.calendar_selector.addItem(
+            "Separate file for each calendar",
+            "separate",
+        )
+
+        layout.addWidget(QLabel("Calendar output:"))
+        layout.addWidget(self.calendar_selector)
+
+        export_ics = QPushButton("Export .ics calendar")
+        export_csv = QPushButton("Export CSV backup")
+        export_ics.clicked.connect(self.export_calendar)
+        export_csv.clicked.connect(self.export_backup)
+
+        layout.addWidget(export_ics)
+        layout.addWidget(export_csv)
+        layout.addStretch()
+
+        return page
+
+    def build_settings_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        self.timezone_box = QComboBox()
+        self.timezone_box.addItems(
+            [
+                "America/Toronto",
+                "America/New_York",
+                "America/Chicago",
+                "America/Denver",
+                "America/Vancouver",
+                "UTC",
+            ]
+        )
+        self.timezone_box.setCurrentText(self.settings.get("timezone"))
+
+        self.date_format_box = QComboBox()
+        self.date_format_box.addItems(["auto", "month_day", "day_month"])
+        self.date_format_box.setCurrentText(
+            self.settings.get("preferred_date_format")
+        )
+
+        self.tesseract_path = QLineEdit(self.settings.get("tesseract_path", ""))
+        self.tesseract_path.setPlaceholderText(
+            "Leave blank to use the OCR included with this application"
+        )
+
+        layout.addWidget(QLabel("Default timezone"))
+        layout.addWidget(self.timezone_box)
+        layout.addWidget(QLabel("Preferred numeric date format"))
+        layout.addWidget(self.date_format_box)
+        layout.addWidget(QLabel("Optional custom Tesseract OCR path"))
+        layout.addWidget(self.tesseract_path)
+
+        save = QPushButton("Save settings")
+        save.clicked.connect(self.save_settings)
+        layout.addWidget(save)
+        layout.addStretch()
+
+        return page
+
+    def choose_files(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Select calendar documents",
+            "",
+            "Calendar documents (*.pdf *.docx *.xlsx *.xls *.csv *.jpg *.jpeg *.png)",
+        )
+
+        for file_name in files:
+            row = self.file_list.rowCount()
+            self.file_list.insertRow(row)
+            self.file_list.setItem(row, 0, QTableWidgetItem(file_name))
+            self.file_list.setItem(row, 1, QTableWidgetItem("Ready"))
+
+    def remove_selected_files(self) -> None:
+        rows = sorted(
+            {index.row() for index in self.file_list.selectedIndexes()},
+            reverse=True,
+        )
+
+        for row in rows:
+            self.file_list.removeRow(row)
+
+    def start_extraction(self) -> None:
+        files = [
+            Path(self.file_list.item(row, 0).text())
+            for row in range(self.file_list.rowCount())
+        ]
+
+        if not files:
+            QMessageBox.warning(
+                self,
+                "No files",
+                "Add at least one document first.",
+            )
+            return
+
+        self.statusBar().showMessage("Extracting events...")
+        self.worker = ExtractionWorker(files, self.settings)
+        self.worker.progress.connect(self.statusBar().showMessage)
+        self.worker.finished.connect(self.extraction_finished)
+        self.worker.failed.connect(self.extraction_failed)
+        self.worker.start()
+
+    def extraction_finished(self, events: list[ExtractedEvent]) -> None:
+        self.events.extend(events)
+        self.refresh_event_table()
+        self.statusBar().showMessage(
+            f"Extracted {len(events)} candidate events."
+        )
+
+        QMessageBox.information(
+            self,
+            "Extraction complete",
+            f"{len(events)} candidate events were found.\n\n"
+            "Review all events before exporting.",
+        )
+
+    def extraction_failed(self, message: str) -> None:
+        self.statusBar().showMessage("Extraction failed.")
+        QMessageBox.critical(self, "Extraction failed", message)
+
+    def refresh_event_table(self) -> None:
+        self.event_table.blockSignals(True)
+        self.event_table.setRowCount(0)
+
+        search = self.search_box.text().lower()
+        category = self.category_filter.currentData()
+        review_only = self.review_filter.isChecked()
+
+        for event in self.events:
+            searchable = " ".join(
+                [event.title, event.location, event.description]
+            ).lower()
+
+            if search and search not in searchable:
+                continue
+
+            if category and event.category.value != category:
+                continue
+
+            if review_only and not event.needs_review:
+                continue
+
+            row = self.event_table.rowCount()
+            self.event_table.insertRow(row)
+
+            values = [
+                event.approved,
+                event.title,
+                event.start_date.isoformat() if event.start_date else "",
+                event.end_date.isoformat() if event.end_date else "",
+                event.start_time.isoformat() if event.start_time else "",
+                event.end_time.isoformat() if event.end_time else "",
+                event.all_day,
+                event.location,
+                event.category.value,
+                "; ".join(event.warnings),
+            ]
+
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                item.setData(Qt.ItemDataRole.UserRole, event.id)
+
+                if column == 0:
+                    item.setCheckState(
+                        Qt.CheckState.Checked
+                        if event.approved
+                        else Qt.CheckState.Unchecked
+                    )
+
+                self.event_table.setItem(row, column, item)
+
+        self.event_table.blockSignals(False)
+
+    def on_event_table_changed(self, item: QTableWidgetItem) -> None:
+        event = self.find_event(item.data(Qt.ItemDataRole.UserRole))
+
+        if not event:
+            return
+
+        column = item.column()
+        value = item.text().strip()
+
+        if column == 0:
+            event.approved = item.checkState() == Qt.CheckState.Checked
+        elif column == 1:
+            event.title = value
+        elif column == 2:
+            event.start_date = self.parse_user_date(value, event)
+        elif column == 3:
+            event.end_date = self.parse_user_date(value, event)
+        elif column == 4:
+            event.start_time = self.parse_user_time(value)
+        elif column == 5:
+            event.end_time = self.parse_user_time(value)
+        elif column == 6:
+            event.all_day = value.lower() in {"true", "yes", "1"}
+        elif column == 7:
+            event.location = value
+        elif column == 8:
+            try:
+                event.category = EventCategory(value)
+            except ValueError:
+                pass
+
+    def parse_user_date(self, value: str, event: ExtractedEvent):
+        parsed = parse_date(
+            value,
+            self.settings.get("preferred_date_format", "auto"),
+        )
+
+        if parsed.ambiguous:
+            event.needs_review = True
+            event.warnings.append(parsed.format_used)
+
+        return parsed.value
+
+    def parse_user_time(self, value: str):
+        return parse_time(value)
+
+    def find_event(self, event_id: str) -> Optional[ExtractedEvent]:
+        return next(
+            (event for event in self.events if event.id == event_id),
+            None,
+        )
+
+    def add_manual_event(self) -> None:
+        event = ExtractedEvent(
+            title="New event",
+            calendar_name=self.settings.get("default_calendar_name", "Family"),
+        )
+        self.events.append(event)
+        self.refresh_event_table()
+
+    def delete_selected_events(self) -> None:
+        selected_ids = {
+            item.data(Qt.ItemDataRole.UserRole)
+            for item in self.event_table.selectedItems()
+        }
+
+        self.events = [
+            event for event in self.events if event.id not in selected_ids
+        ]
+        self.refresh_event_table()
+
+    def set_all_approved(self, approved: bool) -> None:
+        for event in self.events:
+            event.approved = approved
+
+        self.refresh_event_table()
+
+    def review_duplicates(self) -> None:
+        groups = find_duplicates(self.events)
+
+        if not groups:
+            QMessageBox.information(
+                self,
+                "No duplicates",
+                "No likely duplicate events were found.",
+            )
+            return
+
+        for group in groups:
+            titles = ", ".join(item.title for item in group.duplicates)
+            answer = QMessageBox.question(
+                self,
+                "Possible duplicate",
+                f'Keep "{group.primary.title}" and remove '
+                f'{len(group.duplicates)} similar event(s)?\n\n{titles}',
+            )
+
+            if answer == QMessageBox.StandardButton.Yes:
+                duplicate_ids = {item.id for item in group.duplicates}
+                self.events = [
+                    event for event in self.events
+                    if event.id not in duplicate_ids
+                ]
+
+        self.refresh_event_table()
+
+    def export_calendar(self) -> None:
+        approved = [
+            event for event in self.events
+            if event.approved and event.start_date
+        ]
+
+        if not approved:
+            QMessageBox.warning(
+                self,
+                "Nothing to export",
+                "Approve at least one dated event.",
+            )
+            return
+
+        mode = self.calendar_selector.currentData()
+        timezone_name = self.settings.get("timezone", "America/Toronto")
+        default_name = self.settings.get("default_calendar_name", "Family")
+
+        if mode == "separate":
+            calendar_names = sorted(
+                {
+                    event.calendar_name or default_name
+                    for event in approved
+                }
+            )
+
+            for calendar_name in calendar_names:
+                calendar_events = [
+                    event for event in approved
+                    if (event.calendar_name or default_name) == calendar_name
+                ]
+
+                safe_name = "".join(
+                    character if character.isalnum() else "_"
+                    for character in calendar_name
+                )
+
+                output = EXPORT_DIR / f"{safe_name}.ics"
+                export_ics(
+                    calendar_events,
+                    output,
+                    timezone_name,
+                    calendar_name,
+                )
+
+            QMessageBox.information(
+                self,
+                "Export complete",
+                f"Created {len(calendar_names)} separate .ics files in:\n{EXPORT_DIR}",
+            )
+            return
+
+        if mode == "combined":
+            calendar_name = default_name
+        else:
+            calendar_name = mode
+            approved = [
+                event for event in approved
+                if (event.calendar_name or default_name) == calendar_name
+            ]
+
+        output = EXPORT_DIR / f"{calendar_name.replace(' ', '_')}.ics"
+        export_ics(approved, output, timezone_name, calendar_name)
+
+        QMessageBox.information(
+            self,
+            "Export complete",
+            f"Calendar saved to:\n{output}",
+        )
+
+    def export_backup(self) -> None:
+        output = EXPORT_DIR / "family_calendar_converter_backup.csv"
+        export_csv(self.events, output)
+
+        QMessageBox.information(
+            self,
+            "Backup complete",
+            f"CSV saved to:\n{output}",
+        )
+
+    def save_settings(self) -> None:
+        self.settings.set("timezone", self.timezone_box.currentText())
+        self.settings.set(
+            "preferred_date_format",
+            self.date_format_box.currentText(),
+        )
+        self.settings.set(
+            "tesseract_path",
+            self.tesseract_path.text().strip(),
+        )
+
+        QMessageBox.information(
+            self,
+            "Settings saved",
+            "Your preferences were saved.",
+        )

@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from datetime import date, time
+from pathlib import Path
+
+from openpyxl import Workbook
+from docx import Document
+
+from app.extraction.date_parser import parse_date, parse_time_range
+from app.extraction.document_reader import read_document
+from app.extraction.event_extractor import extract_events
+from app.extraction.duplicates import find_duplicates
+from app.export.ics_exporter import export_ics
+from app.export.csv_exporter import export_csv
+from app.models import EventCategory, ExtractedEvent
+
+
+class CalendarConverterTests(unittest.TestCase):
+    def test_ambiguous_numeric_date_is_flagged(self):
+        result = parse_date("08/09/2026")
+        self.assertTrue(result.ambiguous)
+        self.assertIsNone(result.value)
+
+    def test_written_date_is_parsed(self):
+        result = parse_date("September 8, 2026")
+        self.assertEqual(result.value, date(2026, 9, 8))
+        self.assertFalse(result.ambiguous)
+
+    def test_time_range_is_parsed(self):
+        start, end = parse_time_range("9:00 AM to 10:30 AM")
+        self.assertEqual(start, time(9, 0))
+        self.assertEqual(end, time(10, 30))
+
+    def test_event_extraction_finds_pa_day(self):
+        events = extract_events(
+            ["PA Day - September 8, 2026"],
+            "test.txt",
+        )
+
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].start_date, date(2026, 9, 8))
+        self.assertEqual(events[0].category, EventCategory.SCHOOL)
+        self.assertTrue(events[0].all_day)
+
+    def test_duplicate_detection(self):
+        event_one = ExtractedEvent(
+            title="Soccer Practice",
+            start_date=date(2026, 9, 10),
+        )
+        event_two = ExtractedEvent(
+            title="soccer practice",
+            start_date=date(2026, 9, 10),
+        )
+
+        groups = find_duplicates([event_one, event_two])
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(len(groups[0].duplicates), 1)
+
+    def test_word_document_reading(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "calendar.docx"
+            document = Document()
+            document.add_paragraph("Soccer Practice September 10, 2026 4:00 PM")
+            document.save(path)
+
+            result = read_document(path)
+            self.assertTrue(any("Soccer Practice" in page for page in result.pages))
+
+    def test_excel_document_reading(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "calendar.xlsx"
+            workbook = Workbook()
+            sheet = workbook.active
+            sheet.append(["Event", "Date", "Time"])
+            sheet.append(["Dentist", "2026-09-12", "2:00 PM"])
+            workbook.save(path)
+
+            result = read_document(path)
+            self.assertTrue(any("Dentist" in page for page in result.pages))
+
+    def test_csv_document_reading(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "calendar.csv"
+            path.write_text(
+                "Event,Date,Time\nSoccer Practice,2026-09-10,4:00 PM\n",
+                encoding="utf-8",
+            )
+
+            result = read_document(path)
+            self.assertTrue(any("Soccer Practice" in page for page in result.pages))
+
+    def test_ics_export(self):
+        with tempfile.TemporaryDirectory() as folder:
+            event = ExtractedEvent(
+                title="Soccer Practice",
+                start_date=date(2026, 9, 10),
+                start_time=time(18, 0),
+                end_time=time(19, 0),
+                location="Community Centre",
+                category=EventCategory.SPORTS,
+            )
+
+            output = export_ics([event], Path(folder) / "test.ics")
+            content = output.read_text(encoding="utf-8")
+
+            self.assertIn("BEGIN:VCALENDAR", content)
+            self.assertIn("BEGIN:VEVENT", content)
+            self.assertIn("SUMMARY:Soccer Practice", content)
+            self.assertIn("LOCATION:Community Centre", content)
+
+    def test_csv_export(self):
+        with tempfile.TemporaryDirectory() as folder:
+            event = ExtractedEvent(title="Dentist", start_date=date(2026, 9, 12))
+            output = export_csv([event], Path(folder) / "backup.csv")
+            content = output.read_text(encoding="utf-8-sig")
+
+            self.assertIn("Dentist", content)
+            self.assertIn("2026-09-12", content)
+
+
+if __name__ == "__main__":
+    unittest.main()
