@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 
 ocr_dir = Path("app") / "resources" / "ocr"
-datas = []
+datas = [("app/resources/app.ico", ".")]
 
 if ocr_dir.exists():
     datas.append((str(ocr_dir), "ocr"))
