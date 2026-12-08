@@ -216,7 +216,8 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
 
-          $packageRoot = "msix\Package"
+          $packageRoot = Join-Path $env:RUNNER_TEMP "FccPackage"
+          if (Test-Path $packageRoot) { Remove-Item -Path $packageRoot -Recurse -Force }
           $assets = Join-Path $packageRoot "Assets"
           New-Item -ItemType Directory -Force -Path $assets | Out-Null
 
@@ -235,7 +236,7 @@ jobs:
               ("StoreLogo.png", 50),
           ]:
               image = source.resize((size, size), Image.Resampling.LANCZOS)
-              image.save(Path("msix") / "Package" / "Assets" / name, format="PNG")
+              image.save(Path(r"$packageRoot") / "Assets" / name, format="PNG")
           '@ | Set-Content -Path "create_msix_assets.py" -Encoding UTF8
           python create_msix_assets.py
           if ($LASTEXITCODE -ne 0) { throw "Could not generate MSIX logo assets." }
@@ -294,21 +295,28 @@ jobs:
           if (-not $makeAppx) { throw "Windows SDK MakeAppx.exe was not found." }
 
           New-Item -ItemType Directory -Force -Path "dist\msix" | Out-Null
-          & $makeAppx.FullName pack /d $packageRoot /p "dist\msix\FamilyCalendarConverter.msix" /o
-          if ($LASTEXITCODE -ne 0) { throw "MakeAppx failed to create the MSIX package." }
+          $outputPackage = Join-Path $env:RUNNER_TEMP "FamilyCalendarConverter.msix"
+          Write-Host "Packaging from short staging path: $packageRoot"
+          Write-Host "Writing temporary package: $outputPackage"
+          & $makeAppx.FullName pack /d $packageRoot /p $outputPackage /o
+          if ($LASTEXITCODE -ne 0) { throw "MakeAppx failed to create the MSIX package (exit code $LASTEXITCODE)." }
+
+          New-Item -ItemType Directory -Force -Path "dist\msix" | Out-Null
+          Copy-Item -Path $outputPackage -Destination "dist\msix\FamilyCalendarConverter.msix" -Force
 
           # Unpack the result as a structural validation and verify the manifest identity.
-          & $makeAppx.FullName unpack /p "dist\msix\FamilyCalendarConverter.msix" /d "msix\Validation" /o
+          $validationRoot = Join-Path $env:RUNNER_TEMP "FccValidation"
+          & $makeAppx.FullName unpack /p $outputPackage /d $validationRoot /o
           if ($LASTEXITCODE -ne 0) { throw "The generated MSIX could not be unpacked for validation." }
-          $manifest = Get-Content "msix\Validation\AppxManifest.xml" -Raw
+          $manifest = Get-Content (Join-Path $validationRoot "AppxManifest.xml") -Raw
           if ($manifest -notmatch 'MaplebyteSoftware.FamilyCalendarConverter' -or
               $manifest -notmatch 'CN=0F3F37D3-3532-402C-B0B0-81AFCA0DA15D' -or
               $manifest -notmatch 'Maplebyte Software') {
             throw "The generated MSIX manifest does not contain the expected Store identity."
           }
-          if (-not (Test-Path "msix\Validation\FamilyCalendarConverter.exe") -or
-              -not (Test-Path "msix\Validation\_internal\ocr\tesseract.exe") -or
-              -not (Test-Path "msix\Validation\_internal\ocr\tessdata\eng.traineddata")) {
+          if (-not (Test-Path (Join-Path $validationRoot "FamilyCalendarConverter.exe")) -or
+              -not (Test-Path (Join-Path $validationRoot "_internal\ocr\tesseract.exe")) -or
+              -not (Test-Path (Join-Path $validationRoot "_internal\ocr\tessdata\eng.traineddata"))) {
             throw "The MSIX is missing the application executable or bundled OCR resources."
           }
 
