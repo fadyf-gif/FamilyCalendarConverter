@@ -34,7 +34,7 @@ RECURRENCE_PATTERNS = [
 DATE_RANGE_HEADER = re.compile(
     r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
     r"jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|"
-    r"dec(?:ember)?)\s+\d{1,2}\s*[-–—]\s*\d{1,2},?\s+\d{4}\b",
+    r"dec(?:ember)?)\s+\d{1,2}\s*[-\u2013\u2014]\s*\d{1,2},?\s+\d{4}\b",
     re.IGNORECASE,
 )
 HEADER_WORDS = {"event", "date", "start time", "end time", "time", "location", "description"}
@@ -132,7 +132,7 @@ def extract_events(
                     last_event = None
                 continue
 
-            # Spreadsheet rows: Event | Date | Start | End | Location | Description.
+            # Spreadsheet rows: Event | Date | Start | End | Location | Description | End date.
             structured_date = (
                 parse_date(fields[1], preferred_date_format)
                 if len(fields) >= 2 else None
@@ -142,9 +142,11 @@ def extract_events(
                 time_text = " ".join(fields[2:4]) if len(fields) >= 4 else ""
                 location = fields[4] if len(fields) >= 5 else ""
                 description = fields[5] if len(fields) >= 6 else ""
+                end_date_text = fields[6] if len(fields) >= 7 else ""
                 event = make_event(
                     title, structured_date, line, source_file, page_number,
                     preferred_date_format, time_text, location, description,
+                    end_date_text,
                 )
                 events.append(event)
                 last_event = event
@@ -224,17 +226,28 @@ def make_event(
     time_text: str = "",
     location: str = "",
     description: str = "",
+    end_date_text: str = "",
 ) -> ExtractedEvent:
     start_time, end_time = parse_time_range(time_text)
     all_day = contains_all_day_keyword(time_text)
     if all_day:
         start_time = end_time = None
 
+    # "REVIEW: note" in the description asks the reviewer to check this event.
+    review_note = ""
+    if description.strip().upper().startswith("REVIEW:"):
+        review_note = description.strip()[len("REVIEW:"):].strip()
+        description = ""
+
+    end_date = parsed.value
     # A shift that ends at or before its start time (for example 4 PM-12 AM)
     # finishes on the following day.
-    end_date = parsed.value
     if parsed.value and start_time and end_time and end_time <= start_time:
         end_date = parsed.value + timedelta(days=1)
+    if end_date_text and parsed.value:
+        parsed_end = parse_date(end_date_text, preferred_date_format)
+        if parsed_end.value and parsed_end.value >= parsed.value:
+            end_date = parsed_end.value
 
     warnings: list[str] = []
     if parsed.ambiguous:
@@ -242,6 +255,10 @@ def make_event(
         warnings.append(parsed.format_used)
     if start_time is None and not all_day:
         warnings.append("No time found; imported as an all-day event.")
+    if review_note:
+        warnings.append(review_note)
+
+    classify_text = title if review_note else " ".join((title, description, raw_line))
 
     return ExtractedEvent(
         title=clean_title(title),
@@ -252,8 +269,8 @@ def make_event(
         all_day=all_day or start_time is None,
         location=clean_title(location) if location else "",
         description=description.strip(),
-        category=classify(" ".join((title, description, raw_line))),
-        recurrence_rule=detect_recurrence(" ".join((title, description, raw_line))),
+        category=classify(classify_text),
+        recurrence_rule=detect_recurrence(classify_text),
         needs_review=bool(warnings),
         warnings=warnings,
         source_file=source_file,

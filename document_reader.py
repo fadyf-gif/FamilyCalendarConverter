@@ -69,11 +69,25 @@ def read_document(path: Path, tesseract_path: str = '', ocr_language: str = 'eng
     return DocumentReadResult([read_image(path, ocr_language)], used_ocr=True)
 
 
+def read_calendar_page(page):
+    """Return event lines when a PDF page is a printed month calendar, else None."""
+    try:
+        words = [word[:5] for word in page.get_text('words')]
+        boxes = [info['bbox'] for info in page.get_image_info()]
+        return parse_calendar_grid(words, boxes, (page.rect.width, page.rect.height))
+    except Exception:
+        return None
+
+
 def read_pdf(path: Path, ocr_language: str) -> DocumentReadResult:
     pages = []
     used_ocr = False
     with fitz.open(path) as document:
         for page in document:
+            calendar_lines = read_calendar_page(page)
+            if calendar_lines:
+                pages.append('\n'.join(calendar_lines))
+                continue
             text = page.get_text('text').strip()
             if not text:
                 pixmap = page.get_pixmap(dpi=300, colorspace=fitz.csRGB, alpha=False)
@@ -84,9 +98,11 @@ def read_pdf(path: Path, ocr_language: str) -> DocumentReadResult:
     return DocumentReadResult(pages, used_ocr)
 
 
-def event_line(title, day, start='', end='', location='', description=''):
-    return ' | '.join(re.sub(r'\s+', ' ', value.replace('|', ' / ')).strip()
-                      for value in (title, day, start, end, location, description))
+def event_line(title, day, start='', end='', location='', description='', end_day=''):
+    values = [title, day, start, end, location, description]
+    if end_day:
+        values.append(end_day)
+    return ' | '.join(re.sub(r'\s+', ' ', value.replace('|', ' / ')).strip() for value in values)
 
 
 def header(value):
@@ -184,6 +200,207 @@ def month_grid_lines(rows, sheet_name):
                 else:
                     lines.append(event_line(part, day_text, 'All day'))
     return lines if found_day else None
+
+
+WEEKDAY_NAMES = ('sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday')
+BREAK_WORDS = ('break', 'closed', 'holiday', 'vacation', 'no school')
+SPECIAL_HELPER = re.compile(r'^(?:sh|sp)\s*:\s*(.+)$', re.IGNORECASE)
+PICTURE_NOTE = ('REVIEW: A picture or graphic appears on this date (for example a holiday or event '
+                'image). Check this entry, rename it, or delete it if it is only decoration.')
+BREAK_NOTE = ('REVIEW: The dates come from the calendar cells this text covers; check whether the '
+              'break starts or ends on other dates.')
+
+
+def group_words_into_lines(words, tolerance=4.0, split_columns=False):
+    groups = []
+    for word in sorted(words, key=lambda item: (item[1], item[0])):
+        for group in groups:
+            if abs(group[0][1] - word[1]) <= tolerance:
+                group.append(word)
+                break
+        else:
+            groups.append([word])
+    lines = []
+    for group in groups:
+        group.sort(key=lambda item: item[0])
+        segments = [[group[0]]]
+        for word in group[1:]:
+            previous = segments[-1][-1]
+            gap = word[0] - previous[2]
+            if split_columns and gap > max(10.0, previous[3] - previous[1], word[3] - word[1]):
+                segments.append([word])
+            else:
+                segments[-1].append(word)
+        for segment in segments:
+            lines.append({
+                'top': min(item[1] for item in segment),
+                'x0': segment[0][0],
+                'x1': max(item[2] for item in segment),
+                'text': ' '.join(item[4] for item in segment),
+            })
+    return sorted(lines, key=lambda item: (item['top'], item['x0']))
+
+
+def parse_calendar_grid(words, image_boxes, page_size):
+    """Read a printed month calendar (weekday header, one box per day) from word
+    and picture positions. Returns event lines, or None if the page is not one."""
+    words = [(float(w[0]), float(w[1]), float(w[2]), float(w[3]), str(w[4]).strip()) for w in words]
+    words = [w for w in words if w[4]]
+
+    header_rows = {}
+    for word in words:
+        name = word[4].lower().rstrip(':')
+        if name in WEEKDAY_NAMES:
+            header_rows.setdefault(round(word[1] / 6), {})[name] = word
+    if not header_rows:
+        return None
+    header = max(header_rows.values(), key=len)
+    if len(header) < 5:
+        return None
+
+    indexes = sorted(WEEKDAY_NAMES.index(name) for name in header)
+    centers = {WEEKDAY_NAMES.index(name): (w[0] + w[2]) / 2 for name, w in header.items()}
+    pitch = (centers[indexes[-1]] - centers[indexes[0]]) / (indexes[-1] - indexes[0])
+    first_center = centers[indexes[0]] - indexes[0] * pitch
+    header_bottom = max(w[3] for w in header.values())
+
+    def column_of(x):
+        index = int((x - (first_center - pitch / 2)) // pitch)
+        return index if 0 <= index < 7 else None
+
+    text = ' '.join(w[4] for w in words)
+    match = None
+    for candidate in MONTH_YEAR.finditer(text):
+        if MONTHS.get(candidate.group(1).lower().rstrip('.')):
+            match = candidate
+            break
+    if match is None:
+        return None
+    year, month = int(match.group(2)), MONTHS[match.group(1).lower().rstrip('.')]
+
+    labels = []
+    for word in words:
+        if not word[4].isdigit() or not 1 <= int(word[4]) <= 31 or word[1] <= header_bottom:
+            continue
+        column = column_of(word[0])
+        if column is None:
+            continue
+        cell_left = first_center + column * pitch - pitch / 2
+        if word[0] - cell_left <= 0.3 * pitch:
+            labels.append((word, column))
+    if len(labels) < 7:
+        return None
+
+    clusters = []
+    for label in sorted(labels, key=lambda item: item[0][1]):
+        for cluster in clusters:
+            if abs(cluster[0][0][1] - label[0][1]) <= 6:
+                cluster.append(label)
+                break
+        else:
+            clusters.append([label])
+    solid = [c for c in clusters if len(c) >= 2]
+    if not solid:
+        return None
+    solid_tops = sorted(c[0][0][1] for c in solid)
+    gaps = sorted(b - a for a, b in zip(solid_tops, solid_tops[1:]))
+    row_height = gaps[len(gaps) // 2] if gaps else 90.0
+    kept = []
+    for cluster in clusters:
+        top = cluster[0][0][1]
+        offset = (top - solid_tops[0]) / row_height
+        if len(cluster) >= 2 or abs(offset - round(offset)) * row_height <= 8:
+            kept.append(cluster)
+    kept.sort(key=lambda c: c[0][0][1])
+    row_tops = [c[0][0][1] for c in kept]
+
+    cells = {}
+    label_words = set()
+    for row_index, cluster in enumerate(kept):
+        for word, column in cluster:
+            try:
+                cells[(row_index, column)] = date(year, month, int(word[4]))
+            except ValueError:
+                continue
+            label_words.add(word)
+    if len(cells) < 7:
+        return None
+
+    def row_of(y):
+        for index, top in enumerate(row_tops):
+            bottom = row_tops[index + 1] - 4 if index + 1 < len(row_tops) else top + row_height * 0.9
+            if top - 4 <= y < bottom:
+                return index
+        return None
+
+    def day_text(day):
+        return f'{calendar.month_name[day.month]} {day.day}, {day.year}'
+
+    rows = {}
+    for word in words:
+        if word in label_words:
+            continue
+        row = row_of(word[1])
+        if row is not None:
+            rows.setdefault(row, []).append(word)
+
+    found = []
+    for row, row_words in rows.items():
+        row_days = sorted(day for (r, _), day in cells.items() if r == row)
+        cell_lines = {}
+        spanning = []
+        for line in group_words_into_lines(row_words, split_columns=True):
+            if (line['x1'] - line['x0'] > 1.3 * pitch and len(row_days) >= 2
+                    and any(word in line['text'].lower() for word in BREAK_WORDS)):
+                spanning.append(line['text'])
+                continue
+            column = column_of(line['x0'] if line['x1'] - line['x0'] > 1.3 * pitch else (line['x0'] + line['x1']) / 2)
+            if column is None or (row, column) not in cells:
+                continue
+            cell_lines.setdefault(column, []).append(line['text'])
+
+        if spanning:
+            found.append((row_days[0], 1, event_line(' '.join(spanning), day_text(row_days[0]), 'All day',
+                                                    description=BREAK_NOTE, end_day=day_text(row_days[-1]))))
+
+        for column, texts in cell_lines.items():
+            day = cells[(row, column)]
+            group = []
+
+            def flush():
+                if group:
+                    found.append((day, 2, event_line(' '.join(group), day_text(day), 'All day')))
+                    group.clear()
+
+            for line_text in texts:
+                helper = SPECIAL_HELPER.match(line_text.strip())
+                if helper:
+                    flush()
+                    found.append((day, 3, event_line(f'Special Helper \u2013 {helper.group(1).strip()}', day_text(day),
+                                                    'All day', description='School special helper (SH)')))
+                    continue
+                group.append(line_text)
+                if line_text.rstrip().endswith(('!', '.', '?')):
+                    flush()
+            flush()
+
+    page_area = float(page_size[0]) * float(page_size[1])
+    pictures = {}
+    for box in image_boxes:
+        x0, y0, x1, y1 = (float(v) for v in box)
+        if (x1 - x0) * (y1 - y0) >= 0.4 * page_area:
+            continue
+        column, row = column_of((x0 + x1) / 2), row_of((y0 + y1) / 2)
+        if column is not None and (row, column) in cells:
+            pictures[(row, column)] = pictures.get((row, column), 0) + 1
+    for (row, column), count in pictures.items():
+        day = cells[(row, column)]
+        found.append((day, 4, event_line('Picture on calendar', day_text(day), 'All day', description=PICTURE_NOTE)))
+
+    if not found:
+        return None
+    found.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in found]
 
 
 def read_docx(path: Path) -> list[str]:
