@@ -84,16 +84,193 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("Family Calendar Converter")
         self.setWindowIcon(QIcon(str(get_resource_path("app.ico"))))
-        self.resize(1300, 820)
+        self.resize(1440, 900)
+        self.setMinimumSize(1080, 720)
         self.setStatusBar(QStatusBar())
+        self.setStyleSheet(self.premium_stylesheet())
+
+        shell = QWidget()
+        shell_layout = QVBoxLayout(shell)
+        shell_layout.setContentsMargins(28, 22, 28, 14)
+        shell_layout.setSpacing(18)
+
+        header = QWidget()
+        header.setObjectName("appHeader")
+        header_layout = QVBoxLayout(header)
+        header_layout.setContentsMargins(4, 2, 4, 10)
+        header_layout.setSpacing(5)
+
+        eyebrow = QLabel("FAMILY  /  CALENDAR STUDIO")
+        eyebrow.setObjectName("eyebrow")
+        app_title = QLabel("Family Calendar Converter")
+        app_title.setObjectName("appTitle")
+        app_subtitle = QLabel("Turn schedules and school documents into calendars you can use.")
+        app_subtitle.setObjectName("appSubtitle")
+        header_layout.addWidget(eyebrow)
+        header_layout.addWidget(app_title)
+        header_layout.addWidget(app_subtitle)
+        shell_layout.addWidget(header)
 
         tabs = QTabWidget()
-        self.setCentralWidget(tabs)
+        tabs.setObjectName("mainTabs")
+        tabs.setDocumentMode(True)
+        tabs.addTab(self.build_upload_page(), "01  UPLOAD")
+        tabs.addTab(self.build_review_page(), "02  REVIEW EVENTS")
+        tabs.addTab(self.build_export_page(), "03  EXPORT")
+        tabs.addTab(self.build_settings_page(), "04  SETTINGS")
+        shell_layout.addWidget(tabs, 1)
+        self.setCentralWidget(shell)
 
-        tabs.addTab(self.build_upload_page(), "1. Upload")
-        tabs.addTab(self.build_review_page(), "2. Review events")
-        tabs.addTab(self.build_export_page(), "3. Export")
-        tabs.addTab(self.build_settings_page(), "Settings")
+
+    @staticmethod
+    def premium_stylesheet() -> str:
+        return """
+            QMainWindow, QWidget {
+                background: #0b1019;
+                color: #eaf1fb;
+                font-family: "Segoe UI";
+                font-size: 10pt;
+            }
+            #appHeader {
+                background: transparent;
+                border: none;
+            }
+            #eyebrow {
+                color: #70aefc;
+                font-size: 9pt;
+                font-weight: 700;
+                letter-spacing: 2px;
+            }
+            #appTitle {
+                color: #f4f7fc;
+                font-size: 25pt;
+                font-weight: 650;
+            }
+            #appSubtitle {
+                color: #91a2b8;
+                font-size: 10pt;
+            }
+            QTabWidget::pane {
+                background: #111a27;
+                border: 1px solid #26364a;
+                border-radius: 13px;
+                top: -1px;
+            }
+            QTabBar::tab {
+                background: transparent;
+                color: #8fa2ba;
+                padding: 13px 20px;
+                margin-right: 7px;
+                border: 0;
+                border-bottom: 3px solid transparent;
+                font-size: 9pt;
+                font-weight: 700;
+            }
+            QTabBar::tab:selected {
+                color: #f4f8ff;
+                border-bottom: 3px solid #4c9cff;
+            }
+            QTabBar::tab:hover:!selected {
+                color: #c8d8ec;
+                background: #152235;
+            }
+            QLabel {
+                color: #dce6f3;
+            }
+            QLabel[heading="true"] {
+                color: #f4f7fc;
+                font-size: 17pt;
+                font-weight: 650;
+            }
+            QLineEdit, QComboBox {
+                background: #0c1420;
+                color: #eaf1fb;
+                border: 1px solid #30435c;
+                border-radius: 7px;
+                padding: 9px 11px;
+                selection-background-color: #2867b7;
+            }
+            QLineEdit:focus, QComboBox:focus {
+                border: 1px solid #5aa5ff;
+            }
+            QComboBox QAbstractItemView {
+                background: #111d2c;
+                color: #eaf1fb;
+                selection-background-color: #245b9e;
+                border: 1px solid #30435c;
+            }
+            QPushButton {
+                background: #1a293b;
+                color: #dce9f8;
+                border: 1px solid #344a64;
+                border-radius: 8px;
+                padding: 9px 15px;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background: #233a55;
+                border-color: #527ba8;
+            }
+            QPushButton:pressed {
+                background: #142236;
+            }
+            QPushButton#primaryButton {
+                background: #2878d5;
+                color: white;
+                border: 1px solid #438fe7;
+                padding: 10px 20px;
+                font-weight: 700;
+            }
+            QPushButton#primaryButton:hover {
+                background: #368ce9;
+            }
+            QCheckBox {
+                color: #c7d5e6;
+                spacing: 8px;
+            }
+            QTableWidget {
+                background: #0e1723;
+                alternate-background-color: #121e2c;
+                color: #e4edf8;
+                gridline-color: #26374b;
+                border: 1px solid #2a3b50;
+                border-radius: 9px;
+                selection-background-color: #214d7b;
+                selection-color: white;
+            }
+            QHeaderView::section {
+                background: #19283a;
+                color: #a9bfd8;
+                border: 0;
+                border-bottom: 1px solid #30445c;
+                padding: 10px 8px;
+                font-weight: 700;
+            }
+            QTableWidget::item {
+                padding: 6px;
+            }
+            QStatusBar {
+                background: #0b1019;
+                color: #8fa3ba;
+                border-top: 1px solid #26364a;
+            }
+            QScrollBar:vertical {
+                background: #101a27;
+                width: 11px;
+                margin: 2px;
+            }
+            QScrollBar::handle:vertical {
+                background: #344a63;
+                min-height: 28px;
+                border-radius: 5px;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0;
+            }
+            QMessageBox {
+                background: #111a27;
+            }
+        """
 
     def build_upload_page(self) -> QWidget:
         page = QWidget()
@@ -120,6 +297,7 @@ class MainWindow(QMainWindow):
         add_files = QPushButton("Add files")
         remove_selected = QPushButton("Remove selected")
         extract = QPushButton("Extract events")
+        extract.setObjectName("primaryButton")
 
         add_files.clicked.connect(self.choose_files)
         remove_selected.clicked.connect(self.remove_selected_files)
@@ -228,6 +406,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.calendar_selector)
 
         export_ics = QPushButton("Export .ics calendar")
+        export_ics.setObjectName("primaryButton")
         export_csv = QPushButton("Export CSV backup")
         export_ics.clicked.connect(self.export_calendar)
         export_csv.clicked.connect(self.export_backup)
