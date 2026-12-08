@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import calendar
 import csv
 import os
 import re
+from datetime import date
 from pathlib import Path
 
 import fitz
@@ -11,10 +13,22 @@ import pytesseract
 from docx import Document
 from PIL import Image, ImageOps
 
-from app.extraction.date_parser import parse_date, parse_time_range
+from app.extraction.date_parser import MONTHS, parse_date, parse_time_range
 from app.resources import get_bundled_tesseract_path, get_bundled_tessdata_directory
 
 SUPPORTED_EXTENSIONS = {'.pdf', '.docx', '.xlsx', '.xls', '.csv', '.jpg', '.jpeg', '.png'}
+
+WEEKDAY_PREFIXES = {'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'}
+MONTH_YEAR = re.compile(
+    r'\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|'
+    r'sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{4})\b',
+    re.IGNORECASE,
+)
+SHIFT_LINE = re.compile(
+    r'^\s*(\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?\s*[-\u2013\u2014]\s*\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?)'
+    r'\s*:\s*(.+?)\s*$',
+    re.IGNORECASE,
+)
 
 
 class DocumentReadResult:
@@ -109,6 +123,53 @@ def structured_rows(rows, allow_grid=False):
             yield ' | '.join(row)
 
 
+def month_grid_lines(rows, sheet_name):
+    """Read a month-grid calendar: weekday header row, one cell per day,
+    each cell holding the day number followed by lines like "8 AM-4 PM: Name".
+    Returns None when the sheet is not such a calendar."""
+    month_year = None
+    for text in [sheet_name] + [cell for row in rows for cell in row]:
+        match = MONTH_YEAR.search(text or '')
+        if match and MONTHS.get(match.group(1).lower().rstrip('.')):
+            month_year = (int(match.group(2)), MONTHS[match.group(1).lower().rstrip('.')])
+            break
+    if month_year is None:
+        return None
+
+    header_index = None
+    for index, row in enumerate(rows):
+        names = [cell.strip().casefold()[:3] for cell in row if cell.strip()]
+        if len(names) >= 5 and all(name in WEEKDAY_PREFIXES for name in names):
+            header_index = index
+            break
+    if header_index is None:
+        return None
+
+    year, month = month_year
+    lines = []
+    found_day = False
+    for row in rows[header_index + 1:]:
+        for cell in row:
+            parts = [part.strip() for part in cell.splitlines() if part.strip()]
+            if not parts or not parts[0].isdigit():
+                continue
+            try:
+                date(year, month, int(parts[0]))
+            except ValueError:
+                continue
+            found_day = True
+            day_text = f'{calendar.month_name[month]} {int(parts[0])}, {year}'
+            for part in parts[1:]:
+                shift = SHIFT_LINE.match(part)
+                if shift:
+                    time_range, person = shift.group(1), shift.group(2)
+                    lines.append(event_line(f'Pharmacy Shift \u2013 {person}', day_text, time_range,
+                                            description=f'{person}: {time_range}'))
+                else:
+                    lines.append(event_line(part, day_text, 'All day'))
+    return lines if found_day else None
+
+
 def read_docx(path: Path) -> list[str]:
     document = Document(path)
     chunks = []
@@ -128,10 +189,15 @@ def read_docx(path: Path) -> list[str]:
 
 def read_excel(path: Path) -> list[str]:
     workbook = pd.read_excel(path, sheet_name=None, header=None, dtype=str)
-    return ['\n'.join(structured_rows(
-        (['' if pd.isna(value) else str(value).strip() for value in row]
-         for row in frame.itertuples(index=False, name=None)), allow_grid=True))
-        for frame in workbook.values()]
+    pages = []
+    for sheet_name, frame in workbook.items():
+        rows = [['' if pd.isna(value) else str(value).strip() for value in row]
+                for row in frame.itertuples(index=False, name=None)]
+        lines = month_grid_lines(rows, str(sheet_name))
+        if lines is None:
+            lines = list(structured_rows(rows, allow_grid=True))
+        pages.append('\n'.join(lines))
+    return pages
 
 
 def read_csv(path: Path) -> list[str]:

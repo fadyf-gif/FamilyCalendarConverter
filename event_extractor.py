@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 from typing import Iterable
 
 from app.models import EventCategory, ExtractedEvent
@@ -229,6 +230,12 @@ def make_event(
     if all_day:
         start_time = end_time = None
 
+    # A shift that ends at or before its start time (for example 4 PM-12 AM)
+    # finishes on the following day.
+    end_date = parsed.value
+    if parsed.value and start_time and end_time and end_time <= start_time:
+        end_date = parsed.value + timedelta(days=1)
+
     warnings: list[str] = []
     if parsed.ambiguous:
         warnings.append("Ambiguous date format; confirm the intended date.")
@@ -239,7 +246,7 @@ def make_event(
     return ExtractedEvent(
         title=clean_title(title),
         start_date=parsed.value,
-        end_date=parsed.value,
+        end_date=end_date,
         start_time=start_time,
         end_time=end_time,
         all_day=all_day or start_time is None,
