@@ -20,6 +20,7 @@ jobs:
           python-version: "3.11"
 
       - name: Reorganize uploaded files into folders
+        shell: bash
         run: |
           set -e
           mkdir -p app/extraction app/export app/ui app/resources tests .github/workflows
@@ -83,23 +84,22 @@ jobs:
           EOF
 
           echo "Project folders were reorganized."
-        shell: bash
 
       - name: Install Python dependencies
+        shell: pwsh
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
           python -m pip install pyinstaller
 
       - name: Install Tesseract OCR
-        run: |
-          choco install tesseract -y --no-progress
         shell: pwsh
+        run: choco install tesseract -y --no-progress
 
       - name: Locate and bundle Tesseract OCR
+        shell: pwsh
         run: |
           $found = $null
-
           $standardPaths = @(
             "C:\Program Files\Tesseract-OCR",
             "C:\Program Files (x86)\Tesseract-OCR"
@@ -114,87 +114,65 @@ jobs:
 
           if (-not $found) {
             $command = Get-Command tesseract.exe -ErrorAction SilentlyContinue
-            if ($command) {
-              $found = Split-Path $command.Source
-            }
+            if ($command) { $found = Split-Path $command.Source }
           }
 
           if (-not $found) {
             $chocoFile = Get-ChildItem -Path "C:\ProgramData\chocolatey\lib" -Recurse -Filter "tesseract.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($chocoFile) {
-              $found = Split-Path $chocoFile.FullName
-            }
+            if ($chocoFile) { $found = Split-Path $chocoFile.FullName }
           }
 
           if (-not $found) {
             $programFile = Get-ChildItem -Path "C:\Program Files", "C:\Program Files (x86)" -Recurse -Filter "tesseract.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($programFile) {
-              $found = Split-Path $programFile.FullName
-            }
+            if ($programFile) { $found = Split-Path $programFile.FullName }
           }
 
-          if (-not $found) {
-            Write-Error "Tesseract OCR was not found after installation."
-            exit 1
-          }
+          if (-not $found) { throw "Tesseract OCR was not found after installation." }
 
           Write-Host "Tesseract OCR found at: $found"
-
           $target = "app\resources\ocr"
           New-Item -ItemType Directory -Force -Path $target | Out-Null
           Copy-Item -Path "$found\*" -Destination $target -Recurse -Force
 
           if (-not (Test-Path "$target\tesseract.exe")) {
-            Write-Error "tesseract.exe was not copied into the application resources."
-            exit 1
+            throw "tesseract.exe was not copied into the application resources."
           }
 
           New-Item -ItemType Directory -Force -Path "$target\tessdata" | Out-Null
-
           if (-not (Test-Path "$target\tessdata\eng.traineddata")) {
             Write-Host "Downloading English OCR language data..."
             Invoke-WebRequest -Uri "https://github.com/tesseract-ocr/tessdata_fast/raw/main/eng.traineddata" -OutFile "$target\tessdata\eng.traineddata"
           }
 
           if (-not (Test-Path "$target\tessdata\eng.traineddata")) {
-            Write-Error "English OCR language data was not found."
-            exit 1
+            throw "English OCR language data was not found."
           }
 
           Write-Host "Tesseract OCR and English language data bundled successfully."
-        shell: pwsh
 
       - name: Run automated tests
-        run: |
-          python -m unittest discover -s tests -v
+        shell: pwsh
+        run: python -m unittest discover -s tests -v
 
       - name: Build Windows application
-        run: |
-          python -m PyInstaller --clean --noconfirm build_windows.spec
+        shell: pwsh
+        run: python -m PyInstaller --clean --noconfirm build_windows.spec
 
       - name: Verify build output
+        shell: pwsh
         run: |
           $exe = "dist\FamilyCalendarConverter\FamilyCalendarConverter.exe"
-
-          if (-not (Test-Path $exe)) {
-            Write-Error "Expected executable was not created: $exe"
-            exit 1
-          }
-
+          if (-not (Test-Path $exe)) { throw "Expected executable was not created: $exe" }
           if (-not (Test-Path "dist\FamilyCalendarConverter\_internal\ocr\tesseract.exe")) {
-            Write-Error "Bundled OCR executable is missing from the build output."
-            exit 1
+            throw "Bundled OCR executable is missing from the build output."
           }
-
           if (-not (Test-Path "dist\FamilyCalendarConverter\_internal\ocr\tessdata\eng.traineddata")) {
-            Write-Error "Bundled English OCR data is missing from the build output."
-            exit 1
+            throw "Bundled English OCR data is missing from the build output."
           }
-
           Write-Host "Windows application build output verified."
-        shell: pwsh
 
       - name: Smoke-test the packaged Windows application
+        shell: pwsh
         run: |
           $exe = (Resolve-Path "dist\FamilyCalendarConverter\FamilyCalendarConverter.exe").Path
           $workingDirectory = (Resolve-Path "dist\FamilyCalendarConverter").Path
@@ -203,13 +181,11 @@ jobs:
           $process.Refresh()
 
           if ($process.HasExited) {
-            Write-Error "The packaged application exited during startup with code $($process.ExitCode)."
-            exit 1
+            throw "The packaged application exited during startup with code $($process.ExitCode)."
           }
 
           Stop-Process -Id $process.Id -Force
           Write-Host "Application remained running for 10 seconds; startup smoke test passed."
-        shell: pwsh
 
       - name: Create Microsoft Store MSIX package
         shell: pwsh
@@ -217,14 +193,15 @@ jobs:
           $ErrorActionPreference = "Stop"
 
           $packageRoot = Join-Path $env:RUNNER_TEMP "FccPackage"
-          if (Test-Path $packageRoot) { Remove-Item -Path $packageRoot -Recurse -Force }
+          if (Test-Path $packageRoot) { Remove-Item -LiteralPath $packageRoot -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $packageRoot | Out-Null
           $assets = Join-Path $packageRoot "Assets"
           New-Item -ItemType Directory -Force -Path $assets | Out-Null
 
           # Stage the complete PyInstaller onedir application, including bundled OCR.
           Copy-Item -Path "dist\FamilyCalendarConverter\*" -Destination $packageRoot -Recurse -Force
 
-          # Create the PNG logo assets required by the MSIX manifest from the app icon.
+          # Generate the three required MSIX logo assets.
           $env:FCC_PACKAGE_ROOT = $packageRoot
           @'
           import os
@@ -237,13 +214,15 @@ jobs:
               ("Square150x150Logo.png", 150),
               ("StoreLogo.png", 50),
           ]:
-              image = source.resize((size, size), Image.Resampling.LANCZOS)
-              image.save(Path(os.environ["FCC_PACKAGE_ROOT"]) / "Assets" / name, format="PNG")
+              source.resize((size, size), Image.Resampling.LANCZOS).save(
+                  Path(os.environ["FCC_PACKAGE_ROOT"]) / "Assets" / name,
+                  format="PNG",
+              )
           '@ | Set-Content -Path "create_msix_assets.py" -Encoding UTF8
           python create_msix_assets.py
           if ($LASTEXITCODE -ne 0) { throw "Could not generate MSIX logo assets." }
 
-          # The Store identity must match the values assigned in Partner Center.
+          # Write the Store manifest using the identity assigned in Partner Center.
           @'
           <?xml version="1.0" encoding="utf-8"?>
           <Package
@@ -289,156 +268,73 @@ jobs:
           </Package>
           '@ | Set-Content -Path (Join-Path $packageRoot "AppxManifest.xml") -Encoding UTF8
 
-          # Validate staged payload paths before invoking MakeAppx.
-          $badPaths = @()
-          $reservedName = '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\\..*)?
-          $makeAppx = Get-ChildItem -Path "C:\Program Files (x86)\Windows Kits\10\bin" -Filter "MakeAppx.exe" -Recurse |
-            Where-Object { $_.FullName -match "\\x64\\MakeAppx.exe$" } |
-            Sort-Object FullName -Descending |
-            Select-Object -First 1
-          if (-not $makeAppx) { throw "Windows SDK MakeAppx.exe was not found." }
+          # Check every staged file and directory for Windows/MSIX-invalid path segments.
+          $badPaths = [System.Collections.Generic.List[string]]::new()
+          $reservedPattern = '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$'
+          $items = Get-ChildItem -LiteralPath $packageRoot -Recurse -Force
 
-          New-Item -ItemType Directory -Force -Path "dist\msix" | Out-Null
-          $outputPackage = Join-Path $env:RUNNER_TEMP "FamilyCalendarConverter.msix"
-          Write-Host "Packaging from short staging path: $packageRoot"
-          Write-Host "Writing temporary package: $outputPackage"
-          & $makeAppx.FullName pack /v /d $packageRoot /p $outputPackage /o
-          if ($LASTEXITCODE -ne 0) { throw "MakeAppx failed to create the MSIX package (exit code $LASTEXITCODE)." }
+          foreach ($item in $items) {
+            $relative = $item.FullName.Substring($packageRoot.Length).TrimStart([char[]]@('\', '/'))
+            $segments = $relative -split '[\\/]'
 
-          New-Item -ItemType Directory -Force -Path "dist\msix" | Out-Null
-          Copy-Item -Path $outputPackage -Destination "dist\msix\FamilyCalendarConverter.msix" -Force
-
-          # Unpack the result as a structural validation and verify the manifest identity.
-          $validationRoot = Join-Path $env:RUNNER_TEMP "FccValidation"
-          & $makeAppx.FullName unpack /p $outputPackage /d $validationRoot /o
-          if ($LASTEXITCODE -ne 0) { throw "The generated MSIX could not be unpacked for validation." }
-          $manifest = Get-Content (Join-Path $validationRoot "AppxManifest.xml") -Raw
-          if ($manifest -notmatch 'MaplebyteSoftware.FamilyCalendarConverter' -or
-              $manifest -notmatch 'CN=0F3F37D3-3532-402C-B0B0-81AFCA0DA15D' -or
-              $manifest -notmatch 'Maplebyte Software') {
-            throw "The generated MSIX manifest does not contain the expected Store identity."
-          }
-          if (-not (Test-Path (Join-Path $validationRoot "FamilyCalendarConverter.exe")) -or
-              -not (Test-Path (Join-Path $validationRoot "_internal\ocr\tesseract.exe")) -or
-              -not (Test-Path (Join-Path $validationRoot "_internal\ocr\tessdata\eng.traineddata"))) {
-            throw "The MSIX is missing the application executable or bundled OCR resources."
-          }
-
-          Write-Host "MSIX package created and structurally validated."
-          Get-Item "dist\msix\FamilyCalendarConverter.msix" | Format-List Name,Length
-
-      - name: Upload Microsoft Store MSIX package
-        uses: actions/upload-artifact@v4
-        with:
-          name: FamilyCalendarConverter-MSIX
-          path: dist/msix/FamilyCalendarConverter.msix
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload Windows application folder
-        uses: actions/upload-artifact@v4
-        with:
-          name: FamilyCalendarConverter-Windows
-          path: dist/FamilyCalendarConverter/
-          if-no-files-found: error
-          retention-days: 30
-
-          foreach ($item in Get-ChildItem -LiteralPath $packageRoot -Recurse -Force) {
-            $relative = $item.FullName.Substring($packageRoot.Length).TrimStart('\\')
-            $segments = $relative -split '[\\\\/]'
             foreach ($segment in $segments) {
-              if ($segment -match '[<>:"|?*]' -or $segment -match '[. ]
-          $makeAppx = Get-ChildItem -Path "C:\Program Files (x86)\Windows Kits\10\bin" -Filter "MakeAppx.exe" -Recurse |
-            Where-Object { $_.FullName -match "\\x64\\MakeAppx.exe$" } |
-            Sort-Object FullName -Descending |
-            Select-Object -First 1
-          if (-not $makeAppx) { throw "Windows SDK MakeAppx.exe was not found." }
-
-          New-Item -ItemType Directory -Force -Path "dist\msix" | Out-Null
-          $outputPackage = Join-Path $env:RUNNER_TEMP "FamilyCalendarConverter.msix"
-          Write-Host "Packaging from short staging path: $packageRoot"
-          Write-Host "Writing temporary package: $outputPackage"
-          & $makeAppx.FullName pack /v /d $packageRoot /p $outputPackage /o
-          if ($LASTEXITCODE -ne 0) { throw "MakeAppx failed to create the MSIX package (exit code $LASTEXITCODE)." }
-
-          New-Item -ItemType Directory -Force -Path "dist\msix" | Out-Null
-          Copy-Item -Path $outputPackage -Destination "dist\msix\FamilyCalendarConverter.msix" -Force
-
-          # Unpack the result as a structural validation and verify the manifest identity.
-          $validationRoot = Join-Path $env:RUNNER_TEMP "FccValidation"
-          & $makeAppx.FullName unpack /p $outputPackage /d $validationRoot /o
-          if ($LASTEXITCODE -ne 0) { throw "The generated MSIX could not be unpacked for validation." }
-          $manifest = Get-Content (Join-Path $validationRoot "AppxManifest.xml") -Raw
-          if ($manifest -notmatch 'MaplebyteSoftware.FamilyCalendarConverter' -or
-              $manifest -notmatch 'CN=0F3F37D3-3532-402C-B0B0-81AFCA0DA15D' -or
-              $manifest -notmatch 'Maplebyte Software') {
-            throw "The generated MSIX manifest does not contain the expected Store identity."
-          }
-          if (-not (Test-Path (Join-Path $validationRoot "FamilyCalendarConverter.exe")) -or
-              -not (Test-Path (Join-Path $validationRoot "_internal\ocr\tesseract.exe")) -or
-              -not (Test-Path (Join-Path $validationRoot "_internal\ocr\tessdata\eng.traineddata"))) {
-            throw "The MSIX is missing the application executable or bundled OCR resources."
-          }
-
-          Write-Host "MSIX package created and structurally validated."
-          Get-Item "dist\msix\FamilyCalendarConverter.msix" | Format-List Name,Length
-
-      - name: Upload Microsoft Store MSIX package
-        uses: actions/upload-artifact@v4
-        with:
-          name: FamilyCalendarConverter-MSIX
-          path: dist/msix/FamilyCalendarConverter.msix
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload Windows application folder
-        uses: actions/upload-artifact@v4
-        with:
-          name: FamilyCalendarConverter-Windows
-          path: dist/FamilyCalendarConverter/
-          if-no-files-found: error
-          retention-days: 30
- -or $segment -match $reservedName) {
-                $badPaths += $relative
+              $baseName = [System.IO.Path]::GetFileNameWithoutExtension($segment)
+              if ($segment -match '[<>:"|?*]' -or
+                  $segment -match '[. ]$' -or
+                  $baseName -match $reservedPattern) {
+                $badPaths.Add("Invalid path segment: $relative")
                 break
               }
             }
-            if ($relative.Length -gt 240) { $badPaths += "$relative (relative path length: $($relative.Length))" }
-          }
-          if ($badPaths.Count -gt 0) {
-            Write-Host "Found payload paths that may be invalid in an MSIX package:"
-            $badPaths | Sort-Object -Unique | ForEach-Object { Write-Host "INVALID: $_" }
-            throw "MSIX payload path validation failed."
-          }
-          Write-Host "Staged payload path validation passed for $((Get-ChildItem -LiteralPath $packageRoot -Recurse -File).Count) files."
 
-          # Locate the Windows SDK MakeAppx utility and create an unsigned Store upload package.
+            if ($relative.Length -gt 240) {
+              $badPaths.Add("Relative path exceeds 240 characters ($($relative.Length)): $relative")
+            }
+          }
+
+          if ($badPaths.Count -gt 0) {
+            Write-Host "Invalid payload paths detected:"
+            $badPaths | Sort-Object -Unique | ForEach-Object { Write-Host "INVALID: $_" }
+            throw "MSIX payload path validation failed before MakeAppx."
+          }
+
+          $fileCount = (Get-ChildItem -LiteralPath $packageRoot -Recurse -File -Force).Count
+          Write-Host "Staged payload path validation passed for $fileCount files."
+
+          # Locate the Windows SDK MakeAppx utility.
           $makeAppx = Get-ChildItem -Path "C:\Program Files (x86)\Windows Kits\10\bin" -Filter "MakeAppx.exe" -Recurse |
             Where-Object { $_.FullName -match "\\x64\\MakeAppx.exe$" } |
             Sort-Object FullName -Descending |
             Select-Object -First 1
+
           if (-not $makeAppx) { throw "Windows SDK MakeAppx.exe was not found." }
 
           New-Item -ItemType Directory -Force -Path "dist\msix" | Out-Null
           $outputPackage = Join-Path $env:RUNNER_TEMP "FamilyCalendarConverter.msix"
-          Write-Host "Packaging from short staging path: $packageRoot"
-          Write-Host "Writing temporary package: $outputPackage"
-          & $makeAppx.FullName pack /v /d $packageRoot /p $outputPackage /o
-          if ($LASTEXITCODE -ne 0) { throw "MakeAppx failed to create the MSIX package (exit code $LASTEXITCODE)." }
+          if (Test-Path $outputPackage) { Remove-Item -LiteralPath $outputPackage -Force }
 
-          New-Item -ItemType Directory -Force -Path "dist\msix" | Out-Null
+          Write-Host "Packaging from staging path: $packageRoot"
+          Write-Host "MakeAppx executable: $($makeAppx.FullName)"
+          & $makeAppx.FullName pack /v /d $packageRoot /p $outputPackage /o
+          if ($LASTEXITCODE -ne 0) {
+            throw "MakeAppx failed to create the MSIX package (exit code $LASTEXITCODE)."
+          }
+
           Copy-Item -Path $outputPackage -Destination "dist\msix\FamilyCalendarConverter.msix" -Force
 
-          # Unpack the result as a structural validation and verify the manifest identity.
+          # Unpack the package and verify identity, executable, and OCR payload.
           $validationRoot = Join-Path $env:RUNNER_TEMP "FccValidation"
+          if (Test-Path $validationRoot) { Remove-Item -LiteralPath $validationRoot -Recurse -Force }
           & $makeAppx.FullName unpack /p $outputPackage /d $validationRoot /o
           if ($LASTEXITCODE -ne 0) { throw "The generated MSIX could not be unpacked for validation." }
+
           $manifest = Get-Content (Join-Path $validationRoot "AppxManifest.xml") -Raw
           if ($manifest -notmatch 'MaplebyteSoftware.FamilyCalendarConverter' -or
               $manifest -notmatch 'CN=0F3F37D3-3532-402C-B0B0-81AFCA0DA15D' -or
               $manifest -notmatch 'Maplebyte Software') {
             throw "The generated MSIX manifest does not contain the expected Store identity."
           }
+
           if (-not (Test-Path (Join-Path $validationRoot "FamilyCalendarConverter.exe")) -or
               -not (Test-Path (Join-Path $validationRoot "_internal\ocr\tesseract.exe")) -or
               -not (Test-Path (Join-Path $validationRoot "_internal\ocr\tessdata\eng.traineddata"))) {
@@ -446,7 +342,7 @@ jobs:
           }
 
           Write-Host "MSIX package created and structurally validated."
-          Get-Item "dist\msix\FamilyCalendarConverter.msix" | Format-List Name,Length
+          Get-Item "dist\msix\FamilyCalendarConverter.msix" | Format-List Name, Length
 
       - name: Upload Microsoft Store MSIX package
         uses: actions/upload-artifact@v4
