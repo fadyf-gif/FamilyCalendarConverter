@@ -101,6 +101,7 @@ def read_pdf(path: Path, ocr_language: str) -> DocumentReadResult:
 
 
 def read_docx(path: Path) -> list[str]:
+    """Read a Word document as one continuous page to preserve event context."""
     document = Document(path)
     chunks = [
         paragraph.text.strip()
@@ -111,11 +112,12 @@ def read_docx(path: Path) -> list[str]:
     for table in document.tables:
         for row in table.rows:
             values = [cell.text.strip() for cell in row.cells]
-
             if any(values):
                 chunks.append(" | ".join(values))
 
-    return chunks
+    # Paragraph boundaries are meaningful (title, date, time, location, description),
+    # but treating every paragraph as a separate page destroys that relationship.
+    return ["\n".join(chunks)] if chunks else []
 
 
 def read_excel(path: Path) -> list[str]:
