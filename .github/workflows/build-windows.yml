@@ -404,9 +404,38 @@ jobs:
 
           Write-Host "Packaging from staging path: $packageRoot"
           Write-Host "MakeAppx executable: $($makeAppx.FullName)"
-          & $makeAppx.FullName pack /v /d $packageRoot /p $outputPackage /o
+
+          # Use an explicit MakeAppx mapping file instead of directory enumeration.
+          # This gives MakeAppx a deterministic source-to-package path list and avoids
+          # relying on its recursive content-directory scanner for this large payload.
+          $mappingFile = Join-Path $env:RUNNER_TEMP "FccPackageMapping.txt"
+          $mappingLines = [System.Collections.Generic.List[string]]::new()
+          $mappingLines.Add("[Files]")
+
+          $payloadFiles = Get-ChildItem -LiteralPath $packageRoot -Recurse -File -Force |
+            Sort-Object FullName
+
+          foreach ($item in $payloadFiles) {
+            $relative = $item.FullName.Substring($packageRoot.Length).TrimStart([char[]]@('\\', '/'))
+            $relative = $relative -replace '/', '\\'
+            if ($item.FullName.Contains('"') -or $relative.Contains('"')) {
+              throw "A payload path contains a quote and cannot be represented safely in a MakeAppx mapping file: $relative"
+            }
+            $mappingLines.Add('"' + $item.FullName + '" "' + $relative + '"')
+          }
+
+          [System.IO.File]::WriteAllLines(
+            $mappingFile,
+            $mappingLines,
+            [System.Text.UTF8Encoding]::new($false)
+          )
+
+          Write-Host "Created explicit MakeAppx mapping file with $($payloadFiles.Count) entries."
+          & $makeAppx.FullName pack /v /f $mappingFile /p $outputPackage /o
           if ($LASTEXITCODE -ne 0) {
-            throw "MakeAppx failed to create the MSIX package (exit code $LASTEXITCODE)."
+            Write-Host "MakeAppx mapping-file packaging failed. First 30 mapping entries:"
+            Get-Content -LiteralPath $mappingFile -TotalCount 31 | ForEach-Object { Write-Host $_ }
+            throw "MakeAppx failed to create the MSIX package from the explicit mapping file (exit code $LASTEXITCODE)."
           }
 
           Copy-Item -Path $outputPackage -Destination "dist\msix\FamilyCalendarConverter.msix" -Force
