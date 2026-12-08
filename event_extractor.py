@@ -53,7 +53,7 @@ def extract_events(
         last_event_line = -1
 
         for line_number, line in enumerate(lines):
-            if line.lower().startswith("sheet:") or DATE_RANGE_HEADER.search(line):
+            if line.lower().startswith("sheet:") or is_calendar_range_heading(line):
                 continue
 
             fields = [part.strip() for part in line.split("|")]
@@ -154,6 +154,19 @@ def extract_events(
                 last_event_line = -1
 
     return events
+
+
+def is_calendar_range_heading(line: str) -> bool:
+    if not DATE_RANGE_HEADER.search(line):
+        return False
+    lowered = line.lower()
+    return any(
+        marker in lowered
+        for marker in (
+            "test calendar", "calendar for", "weekly agenda",
+            "family agenda", "week of", "calendar overview",
+        )
+    )
 
 
 def title_from_dated_line(line: str, fields: list[str]) -> str:
