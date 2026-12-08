@@ -225,7 +225,9 @@ jobs:
           Copy-Item -Path "dist\FamilyCalendarConverter\*" -Destination $packageRoot -Recurse -Force
 
           # Create the PNG logo assets required by the MSIX manifest from the app icon.
+          $env:FCC_PACKAGE_ROOT = $packageRoot
           @'
+          import os
           from pathlib import Path
           from PIL import Image
 
@@ -236,7 +238,7 @@ jobs:
               ("StoreLogo.png", 50),
           ]:
               image = source.resize((size, size), Image.Resampling.LANCZOS)
-              image.save(Path(r"$packageRoot") / "Assets" / name, format="PNG")
+              image.save(Path(os.environ["FCC_PACKAGE_ROOT"]) / "Assets" / name, format="PNG")
           '@ | Set-Content -Path "create_msix_assets.py" -Encoding UTF8
           python create_msix_assets.py
           if ($LASTEXITCODE -ne 0) { throw "Could not generate MSIX logo assets." }
