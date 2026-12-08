@@ -1,19 +1,20 @@
 import unittest
 from datetime import date, time
 
-from app.extraction.document_reader import parse_schedule_grid
+from app.extraction.document_reader import looks_like_week_grid, parse_schedule_grid
 from app.extraction.event_extractor import extract_events
 
 SCALE = 2.25
 NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 LEFT, WIDTH = 103 * SCALE, 83 * SCALE
+TODAY = date(2026, 12, 8)
 
 
 def word(x, y, text, height=7 * SCALE, width=None):
     return (x, y, x + (width or len(text) * 4 * SCALE), y + height, text)
 
 
-def build_words():
+def build_words(noisy=False, month_label=True):
     weeks = [
         (0, [21, 22, 23, 24, 25, 26, 27], None),
         (1, [28, 29, 30, 1, 2, 3, 4], 3),
@@ -34,11 +35,15 @@ def build_words():
             words.append(word(LEFT + column * WIDTH + 20, top, name, 9 * SCALE, 60 * SCALE))
         date_top = top + 12 * SCALE
         for column, day in enumerate(days):
-            if label_column == column:
-                words.append(word(LEFT + column * WIDTH + 30, date_top, 'July', 8 * SCALE, 16 * SCALE))
-                words.append(word(LEFT + column * WIDTH + 55 * SCALE, date_top, str(day), 8 * SCALE, 6 * SCALE))
+            if label_column == column and month_label:
+                if noisy:
+                    words.append(word(LEFT + column * WIDTH + 10, date_top, 'July1', 8 * SCALE, 22 * SCALE))
+                else:
+                    words.append(word(LEFT + column * WIDTH + 30, date_top, 'July', 8 * SCALE, 16 * SCALE))
+                    words.append(word(LEFT + column * WIDTH + 55 * SCALE, date_top, str(day), 8 * SCALE, 6 * SCALE))
             else:
-                words.append(word(LEFT + column * WIDTH + 65 * SCALE, date_top, str(day), 8 * SCALE, 6 * SCALE))
+                text = f'|{day}' if noisy and column % 2 == 0 else str(day)
+                words.append(word(LEFT + column * WIDTH + 65 * SCALE, date_top, text, 8 * SCALE, 6 * SCALE))
         for column in range(7):
             for row, line in enumerate(cells.get((number, column), [])):
                 for part, text in enumerate(line.split(' ')):
@@ -49,11 +54,14 @@ def build_words():
 
 
 class PhotoScheduleTests(unittest.TestCase):
-    def test_spreadsheet_photo_schedule(self):
-        lines = parse_schedule_grid(build_words(), today=date(2026, 12, 8))
+    def events_for(self, **options):
+        lines = parse_schedule_grid(build_words(**options), today=TODAY)
         self.assertIsNotNone(lines)
         events = extract_events(['\n'.join(lines)], 'schedule.jpg')
-        by_key = {(event.title, event.start_date): event for event in events}
+        return {(event.title, event.start_date): event for event in events}
+
+    def test_spreadsheet_photo_schedule(self):
+        by_key = self.events_for()
 
         christine = by_key[('Pharmacy Shift \u2013 Christine', date(2026, 6, 21))]
         self.assertEqual((christine.start_time, christine.end_time), (time(8), time(16)))
@@ -66,8 +74,22 @@ class PhotoScheduleTests(unittest.TestCase):
         self.assertTrue(by_key[('Pharmacy Shift \u2013 Camille', date(2026, 7, 9))].needs_review)
         self.assertIn(('Alison back', date(2026, 7, 11)), by_key)
 
+    def test_cell_border_noise_and_glued_month_label(self):
+        by_key = self.events_for(noisy=True)
+        self.assertIn(('Pharmacy Shift \u2013 Christine', date(2026, 6, 21)), by_key)
+        self.assertIn(('Pharmacy Shift \u2013 Christine', date(2026, 7, 2)), by_key)
+
+    def test_missing_month_name_is_inferred_and_flagged(self):
+        by_key = self.events_for(month_label=False)
+        shift = by_key[('Pharmacy Shift \u2013 Christine', date(2026, 6, 21))]
+        self.assertTrue(shift.needs_review)
+
     def test_page_without_weekday_header_is_ignored(self):
-        self.assertIsNone(parse_schedule_grid([(10, 10, 60, 20, 'Hello')], today=date(2026, 12, 8)))
+        report = []
+        self.assertIsNone(parse_schedule_grid([(10, 10, 60, 20, 'Hello')], today=TODAY, report=report))
+        self.assertTrue(report)
+        self.assertFalse(looks_like_week_grid('Soccer Practice at the community centre'))
+        self.assertTrue(looks_like_week_grid('Sunday Monday Tuesday Wednesday'))
 
 
 if __name__ == '__main__':

@@ -5,6 +5,8 @@ import csv
 import difflib
 import os
 import re
+import tempfile
+import time
 from datetime import date
 from pathlib import Path
 
@@ -407,8 +409,11 @@ def parse_calendar_grid(words, image_boxes, page_size):
 SHIFT_TEXT = re.compile(
     r'^(?P<name>[^\W\d_][^\d]*?)\s+(?P<start>\d{3,4})\s*[-\u2013\u2014~]\s*(?P<end>\d{3,4})'
     r'\s*(?P<flag>\*{0,3})\s*(?P<rest>.*)$')
+GLUED_MONTH = re.compile(r'^([A-Za-z]{3,9})\.?(\d{1,2})$')
 REVIEW_PHOTO = 'REVIEW: Read from a photo; check the text and the date.'
 REVIEW_FLAGGED = 'REVIEW: This shift is marked with ** on the schedule; check the note.'
+REVIEW_INFERRED = ('REVIEW: The photo shows no month name, so the month was worked out from the weekdays '
+                   'and today\'s date; check it.')
 
 
 def clock_text(value):
@@ -432,13 +437,42 @@ def weekday_index(text):
     return WEEKDAY_NAMES.index(close[0]) if close else None
 
 
-def parse_schedule_grid(words, today=None):
+def looks_like_week_grid(text):
+    found = {weekday_index(token) for token in re.findall(r'[A-Za-z]{6,}', text)}
+    found.discard(None)
+    return len(found) >= 3
+
+
+def clean_ocr_words(words):
+    """Strip cell-border noise such as '|21' and split glued labels such as 'July1'."""
+    cleaned = []
+    for left, top, right, bottom, text in words:
+        text = re.sub(r'^[^\w*]+|[^\w*]+$', '', str(text).strip())
+        if not text:
+            continue
+        glued = GLUED_MONTH.match(text)
+        if glued and MONTHS.get(glued.group(1).lower()):
+            split = left + (right - left) * len(glued.group(1)) / len(text)
+            cleaned.append((left, top, split, bottom, glued.group(1)))
+            cleaned.append((split, top, right, bottom, glued.group(2)))
+        else:
+            cleaned.append((left, top, right, bottom, text))
+    return cleaned
+
+
+def parse_schedule_grid(words, today=None, report=None):
     """Read a spreadsheet-style schedule from OCR word boxes: repeated weekday
     header bands, a row of day numbers under each band, and one cell of text per
-    day. The year is worked out from the weekdays. Returns event lines or None."""
+    day. The year (and month, if no label is visible) is worked out from the
+    weekdays. Returns event lines or None. Reasons for failing go into report."""
     today = today or date.today()
-    words = [(float(w[0]), float(w[1]), float(w[2]), float(w[3]), str(w[4]).strip()) for w in words]
-    words = [w for w in words if w[4]]
+
+    def fail(reason):
+        if report is not None:
+            report.append(reason)
+        return None
+
+    words = clean_ocr_words([(float(w[0]), float(w[1]), float(w[2]), float(w[3]), w[4]) for w in words])
 
     heads = sorted(((w, weekday_index(w[4])) for w in words if weekday_index(w[4]) is not None),
                    key=lambda item: item[0][1])
@@ -453,7 +487,7 @@ def parse_schedule_grid(words, today=None):
             clusters.append([(word, index)])
     bands = [c for c in clusters if len({i for _, i in c}) >= 4]
     if not bands:
-        return None
+        return fail(f'no weekday header band with 4 or more days (weekday words seen: {len(heads)})')
     bands.sort(key=lambda c: c[0][0][1])
 
     points = [(index, (word[0] + word[2]) / 2) for band in bands for word, index in band]
@@ -461,11 +495,11 @@ def parse_schedule_grid(words, today=None):
     mean_x = sum(p[1] for p in points) / len(points)
     spread = sum((p[0] - mean_i) ** 2 for p in points)
     if spread == 0:
-        return None
+        return fail('weekday columns could not be measured')
     pitch = sum((p[0] - mean_i) * (p[1] - mean_x) for p in points) / spread
     first_center = mean_x - mean_i * pitch
     if pitch <= 0:
-        return None
+        return fail('weekday columns run the wrong way')
 
     def column_of(x):
         index = int((x - (first_center - pitch / 2)) // pitch)
@@ -509,7 +543,7 @@ def parse_schedule_grid(words, today=None):
                                   and not (w[1] <= date_top + 0.7 * band_height)]
 
     if len(sequence) < 7:
-        return None
+        return fail(f'found {len(bands)} weekday band(s) but only {len(sequence)} day number(s) under them')
 
     segment, previous, segments = 0, None, []
     for _, _, day, label, _ in sequence:
@@ -518,24 +552,37 @@ def parse_schedule_grid(words, today=None):
         segments.append(segment)
         previous = day
     anchor = next(((segments[i], item[3]) for i, item in enumerate(sequence) if item[3]), None)
-    if anchor is None:
-        return None
 
-    def resolve(year, position):
-        offset = (anchor[1] - 1) + (segments[position] - anchor[0])
+    def resolve(year, anchor_segment, anchor_month, position):
+        offset = (anchor_month - 1) + (segments[position] - anchor_segment)
         try:
             return date(year + offset // 12, offset % 12 + 1, sequence[position][2])
         except ValueError:
             return None
 
-    chosen = None
-    for year in sorted(range(today.year - 2, today.year + 3), key=lambda y: (abs(y - today.year), -y)):
-        resolved = [resolve(year, i) for i in range(len(sequence))]
-        if all(d is not None and (d.weekday() + 1) % 7 == sequence[i][1] for i, d in enumerate(resolved)):
-            chosen = resolved
-            break
+    def weekdays_match(resolved):
+        return all(d is not None and (d.weekday() + 1) % 7 == sequence[i][1] for i, d in enumerate(resolved))
+
+    chosen, inferred = None, False
+    years = sorted(range(today.year - 2, today.year + 3), key=lambda y: (abs(y - today.year), -y))
+    if anchor is not None:
+        for year in years:
+            resolved = [resolve(year, anchor[0], anchor[1], i) for i in range(len(sequence))]
+            if weekdays_match(resolved):
+                chosen = resolved
+                break
     if chosen is None:
-        return None
+        best = None
+        for year in years:
+            for month in range(1, 13):
+                resolved = [resolve(year, 0, month, i) for i in range(len(sequence))]
+                if weekdays_match(resolved):
+                    distance = abs((resolved[0] - today).days)
+                    if best is None or distance < best[0]:
+                        best = (distance, resolved)
+        if best is None:
+            return fail('the day numbers do not line up with the weekdays for any nearby month and year')
+        chosen, inferred = best[1], anchor is None
     day_of = {(item[0], item[1]): chosen[i] for i, item in enumerate(sequence)}
 
     def day_text(day):
@@ -544,7 +591,8 @@ def parse_schedule_grid(words, today=None):
     found = []
     for number, content in region_content.items():
         heights = sorted(w[3] - w[1] for w in content) or [10.0]
-        tolerance = max(4.0, 0.5 * heights[len(heights) // 2])
+        median_height = heights[len(heights) // 2]
+        tolerance = max(4.0, 0.5 * median_height)
         by_column = {}
         for word in content:
             column = column_of((word[0] + word[2]) / 2)
@@ -557,10 +605,9 @@ def parse_schedule_grid(words, today=None):
             def flush_notes():
                 if notes:
                     found.append((day, 2, event_line(' '.join(notes), day_text(day), 'All day',
-                                                    description=REVIEW_PHOTO)))
+                                                    description=REVIEW_INFERRED if inferred else REVIEW_PHOTO)))
                     notes.clear()
 
-            median_height = heights[len(heights) // 2]
             previous_top = None
             for line in group_words_into_lines(column_words, tolerance=tolerance):
                 if previous_top is not None and line['top'] - previous_top > 2.2 * median_height:
@@ -574,7 +621,9 @@ def parse_schedule_grid(words, today=None):
                     flush_notes()
                     name = shift.group('name').strip(' -.')
                     rest = shift.group('rest').strip()
-                    if shift.group('flag'):
+                    if inferred:
+                        description = REVIEW_INFERRED
+                    elif shift.group('flag'):
                         description = REVIEW_FLAGGED
                     else:
                         description = f'{name}: {start}-{end}' + (f' {rest}' if rest else '')
@@ -587,7 +636,7 @@ def parse_schedule_grid(words, today=None):
             flush_notes()
 
     if not found:
-        return None
+        return fail(f'{len(sequence)} dates found, but no shift or note text under them')
     found.sort(key=lambda item: (item[0], item[1]))
     return [item[2] for item in found]
 
@@ -662,31 +711,57 @@ def normalize_photo_cards(text):
                      for index, line in enumerate(lines) if index in records or index not in used)
 
 
+def write_ocr_debug(lines):
+    try:
+        path = Path(tempfile.gettempdir()) / 'FamilyCalendarConverter_ocr_debug.txt'
+        path.write_text('\n'.join(lines), encoding='utf-8')
+    except Exception:
+        pass
+
+
 def ocr_schedule_grid(gray, language):
-    """Try to read a photographed spreadsheet schedule from OCR word positions."""
-    black_on_white = gray.point(lambda value: 255 if value > 120 else 0)
+    """Try to read a photographed spreadsheet schedule from OCR word positions.
+    A short log of what happened is written to the temp folder for troubleshooting."""
+    started = time.monotonic()
+    debug = ['Photo schedule reading log (FamilyCalendarConverter)', f'image size: {gray.size[0]}x{gray.size[1]}']
+    sample = ''
     best = None
-    for picture in (black_on_white, gray):
-        for mode in (11, 6):
-            try:
-                data = pytesseract.image_to_data(picture, lang=language, config=f'--psm {mode}',
-                                                 output_type=pytesseract.Output.DICT, timeout=90)
-            except Exception:
-                continue
-            words = []
-            for index, text in enumerate(data['text']):
+    for scale in (1.0, 1.6):
+        base = gray if scale == 1.0 else gray.resize(
+            tuple(round(size * scale) for size in gray.size), Image.Resampling.LANCZOS)
+        black_on_white = base.point(lambda value: 255 if value > 120 else 0)
+        for name, picture in (('black-on-white', black_on_white), ('grayscale', base)):
+            for mode in (11, 6):
+                if time.monotonic() - started > 300:
+                    debug.append('stopped: time limit reached')
+                    break
+                label = f'scale {scale} {name} psm {mode}'
                 try:
-                    confident = float(data['conf'][index]) >= 0
-                except (TypeError, ValueError):
-                    confident = False
-                if confident and str(text).strip():
-                    left, top = data['left'][index], data['top'][index]
-                    words.append((left, top, left + data['width'][index], top + data['height'][index], str(text)))
-            lines = parse_schedule_grid(words)
-            if lines and (best is None or len(lines) > len(best)):
-                best = lines
-            if best and len(best) >= 10:
-                return best
+                    data = pytesseract.image_to_data(picture, lang=language, config=f'--psm {mode}',
+                                                     output_type=pytesseract.Output.DICT, timeout=90)
+                except Exception as error:
+                    debug.append(f'{label}: OCR failed ({error})')
+                    continue
+                words = []
+                for index, text in enumerate(data['text']):
+                    try:
+                        confident = float(data['conf'][index]) >= 0
+                    except (TypeError, ValueError):
+                        confident = False
+                    if confident and str(text).strip():
+                        left, top = data['left'][index], data['top'][index]
+                        words.append((left, top, left + data['width'][index], top + data['height'][index], str(text)))
+                report = []
+                lines = parse_schedule_grid(words, report=report)
+                sample = ' '.join(item[4] for item in words[:120])
+                debug.append(f'{label}: {len(words)} words; ' +
+                             (f'{len(lines)} entries' if lines else 'no entries - ' + '; '.join(report)))
+                if lines and (best is None or len(lines) > len(best)):
+                    best = lines
+                if best and len(best) >= 10:
+                    write_ocr_debug(debug + ['', 'First words of the last attempt:', sample])
+                    return best
+    write_ocr_debug(debug + ['', 'First words of the last attempt:', sample])
     return best
 
 
@@ -704,7 +779,7 @@ def ocr_image(image, language):
         variants.append(text)
 
     # A spreadsheet-style schedule has repeated weekday header bands. Read it by position.
-    if any(sum(name in text.lower() for name in WEEKDAY_NAMES) >= 4 for text in variants):
+    if any(looks_like_week_grid(text) for text in variants):
         grid_lines = ocr_schedule_grid(gray, language)
         if grid_lines:
             return '\n'.join(grid_lines)
