@@ -266,12 +266,24 @@ class MainWindow(QMainWindow):
             "Leave blank to use the OCR included with this application"
         )
 
+        self.export_dir_box = QLineEdit(
+            self.settings.get("export_dir", str(EXPORT_DIR))
+        )
+        self.export_dir_box.setReadOnly(True)
+        browse_export_dir = QPushButton("Browse...")
+        browse_export_dir.clicked.connect(self.choose_export_directory)
+        export_dir_row = QHBoxLayout()
+        export_dir_row.addWidget(self.export_dir_box, 1)
+        export_dir_row.addWidget(browse_export_dir)
+
         layout.addWidget(QLabel("Default timezone"))
         layout.addWidget(self.timezone_box)
         layout.addWidget(QLabel("Preferred numeric date format"))
         layout.addWidget(self.date_format_box)
         layout.addWidget(QLabel("Optional custom Tesseract OCR path"))
         layout.addWidget(self.tesseract_path)
+        layout.addWidget(QLabel("Folder for generated .ics and .csv files"))
+        layout.addLayout(export_dir_row)
 
         save = QPushButton("Save settings")
         save.clicked.connect(self.save_settings)
@@ -279,6 +291,15 @@ class MainWindow(QMainWindow):
         layout.addStretch()
 
         return page
+
+    def choose_export_directory(self) -> None:
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            "Choose export folder",
+            self.export_dir_box.text() or str(EXPORT_DIR),
+        )
+        if folder:
+            self.export_dir_box.setText(folder)
 
     def choose_files(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(
@@ -538,7 +559,8 @@ class MainWindow(QMainWindow):
                     for character in calendar_name
                 )
 
-                output = EXPORT_DIR / f"{safe_name}.ics"
+                export_dir = Path(self.settings.get("export_dir") or EXPORT_DIR)
+                output = export_dir / f"{safe_name}.ics"
                 export_ics(
                     calendar_events,
                     output,
@@ -549,7 +571,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self,
                 "Export complete",
-                f"Created {len(calendar_names)} separate .ics files in:\n{EXPORT_DIR}",
+                f"Created {len(calendar_names)} separate .ics files in:\n{export_dir}",
             )
             return
 
@@ -562,7 +584,8 @@ class MainWindow(QMainWindow):
                 if (event.calendar_name or default_name) == calendar_name
             ]
 
-        output = EXPORT_DIR / f"{calendar_name.replace(' ', '_')}.ics"
+        export_dir = Path(self.settings.get("export_dir") or EXPORT_DIR)
+        output = export_dir / f"{calendar_name.replace(' ', '_')}.ics"
         export_ics(approved, output, timezone_name, calendar_name)
 
         QMessageBox.information(
@@ -572,7 +595,8 @@ class MainWindow(QMainWindow):
         )
 
     def export_backup(self) -> None:
-        output = EXPORT_DIR / "family_calendar_converter_backup.csv"
+        export_dir = Path(self.settings.get("export_dir") or EXPORT_DIR)
+        output = export_dir / "family_calendar_converter_backup.csv"
         export_csv(self.events, output)
 
         QMessageBox.information(
@@ -591,6 +615,7 @@ class MainWindow(QMainWindow):
             "tesseract_path",
             self.tesseract_path.text().strip(),
         )
+        self.settings.set("export_dir", self.export_dir_box.text().strip())
 
         QMessageBox.information(
             self,
