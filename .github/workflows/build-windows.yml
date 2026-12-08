@@ -367,7 +367,230 @@ jobs:
               $baseName = [System.IO.Path]::GetFileNameWithoutExtension($segment)
               if ($segment -notmatch $safeName -or
                   $segment -match '^\.' -or
-                  $segment -match '^[ ]|[. ]
+                  $segment -match '^[ ]|[. ]                  $baseName -match $reservedPattern) {
+                $bad = $true
+                break
+              }
+            }
+
+            if ($bad) {
+              $excluded.Add($relative)
+              Remove-Item -LiteralPath $item.FullName -Recurse -Force
+            }
+          }
+
+          if ($excluded.Count -gt 0) {
+            Write-Host "Excluded $($excluded.Count) path(s) whose names MakeAppx cannot package:"
+            $excluded | Sort-Object | Select-Object -First 300 | ForEach-Object { Write-Host "EXCLUDED: $_" }
+            $critical = $excluded | Where-Object { $_ -match '\.(exe|dll|pyd)$' }
+            if ($critical) {
+              $critical | ForEach-Object { Write-Host "CRITICAL: $_" }
+              throw "A program file would be excluded from the MSIX; rename it instead."
+            }
+          }
+
+          $fileCount = (Get-ChildItem -LiteralPath $packageRoot -Recurse -File -Force).Count
+          Write-Host "Staged payload path validation passed for $fileCount files."
+
+          # Locate the Windows SDK MakeAppx utility.
+          $makeAppx = Get-ChildItem -Path "C:\Program Files (x86)\Windows Kits\10\bin" -Filter "MakeAppx.exe" -Recurse |
+            Where-Object { $_.FullName -match "\\x64\\MakeAppx.exe$" } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+
+          if (-not $makeAppx) { throw "Windows SDK MakeAppx.exe was not found." }
+
+          New-Item -ItemType Directory -Force -Path "dist\msix" | Out-Null
+          $outputPackage = Join-Path $env:RUNNER_TEMP "FamilyCalendarConverter.msix"
+          if (Test-Path $outputPackage) { Remove-Item -LiteralPath $outputPackage -Force }
+
+          Write-Host "Packaging from staging path: $packageRoot"
+          Write-Host "MakeAppx executable: $($makeAppx.FullName)"
+
+          # Use an explicit MakeAppx mapping file instead of directory enumeration.
+          # This gives MakeAppx a deterministic source-to-package path list and avoids
+          # relying on its recursive content-directory scanner for this large payload.
+          $mappingFile = Join-Path $env:RUNNER_TEMP "FccPackageMapping.txt"
+          $mappingLines = [System.Collections.Generic.List[string]]::new()
+          $mappingLines.Add("[Files]")
+
+          $payloadFiles = Get-ChildItem -LiteralPath $packageRoot -Recurse -File -Force |
+            Sort-Object FullName
+
+          foreach ($item in $payloadFiles) {
+            $relative = $item.FullName.Substring($packageRoot.Length).TrimStart([char[]]@([char]92, [char]47))
+            if ($item.FullName.Contains('"') -or $relative.Contains('"')) {
+              throw "A payload path contains a quote and cannot be represented safely in a MakeAppx mapping file: $relative"
+            }
+            $mappingLines.Add('"' + $item.FullName + '" "' + $relative + '"')
+          }
+
+          [System.IO.File]::WriteAllLines(
+            $mappingFile,
+            $mappingLines,
+            [System.Text.UTF8Encoding]::new($false)
+          )
+
+          Write-Host "Created explicit MakeAppx mapping file with $($payloadFiles.Count) entries."
+          & $makeAppx.FullName pack /v /f $mappingFile /p $outputPackage /o
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "MakeAppx mapping-file packaging failed. First 30 mapping entries:"
+            Get-Content -LiteralPath $mappingFile -TotalCount 31 | ForEach-Object { Write-Host $_ }
+            throw "MakeAppx failed to create the MSIX package from the explicit mapping file (exit code $LASTEXITCODE)."
+          }
+
+          Copy-Item -Path $outputPackage -Destination "dist\msix\FamilyCalendarConverter.msix" -Force
+
+          # Unpack the package and verify identity, executable, and OCR payload.
+          $validationRoot = Join-Path $env:RUNNER_TEMP "FccValidation"
+          if (Test-Path $validationRoot) { Remove-Item -LiteralPath $validationRoot -Recurse -Force }
+          & $makeAppx.FullName unpack /p $outputPackage /d $validationRoot /o
+          if ($LASTEXITCODE -ne 0) { throw "The generated MSIX could not be unpacked for validation." }
+
+          $manifest = Get-Content (Join-Path $validationRoot "AppxManifest.xml") -Raw
+          if ($manifest -notmatch 'MaplebyteSoftware.FamilyCalendarConverter' -or
+              $manifest -notmatch 'CN=0F3F37D3-3532-402C-B0B0-81AFCA0DA15D' -or
+              $manifest -notmatch 'Maplebyte Software') {
+            throw "The generated MSIX manifest does not contain the expected Store identity."
+          }
+
+          if (-not (Test-Path (Join-Path $validationRoot "FamilyCalendarConverter.exe")) -or
+              -not (Test-Path (Join-Path $validationRoot "_internal\ocr\tesseract.exe")) -or
+              -not (Test-Path (Join-Path $validationRoot "_internal\ocr\tessdata\eng.traineddata"))) {
+            throw "The MSIX is missing the application executable or bundled OCR resources."
+          }
+
+          Write-Host "MSIX package created and structurally validated."
+          Get-Item "dist\msix\FamilyCalendarConverter.msix" | Format-List Name, Length
+
+      - name: Upload Microsoft Store MSIX package
+        uses: actions/upload-artifact@v4
+        with:
+          name: FamilyCalendarConverter-MSIX
+          path: dist/msix/FamilyCalendarConverter.msix
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Windows application folder
+        uses: actions/upload-artifact@v4
+        with:
+          name: FamilyCalendarConverter-Windows
+          path: dist/FamilyCalendarConverter/
+          if-no-files-found: error
+          retention-days: 30
+ -or
+                  $baseName -match $reservedPattern) {
+                $bad = $true
+                break
+              }
+            }
+
+            if ($bad) {
+              $excluded.Add($relative)
+              Remove-Item -LiteralPath $item.FullName -Recurse -Force
+            }
+          }
+
+          if ($excluded.Count -gt 0) {
+            Write-Host "Excluded $($excluded.Count) path(s) whose names MakeAppx cannot package:"
+            $excluded | Sort-Object | Select-Object -First 300 | ForEach-Object { Write-Host "EXCLUDED: $_" }
+            $critical = $excluded | Where-Object { $_ -match '\.(exe|dll|pyd)$' }
+            if ($critical) {
+              $critical | ForEach-Object { Write-Host "CRITICAL: $_" }
+              throw "A program file would be excluded from the MSIX; rename it instead."
+            }
+          }
+
+          $fileCount = (Get-ChildItem -LiteralPath $packageRoot -Recurse -File -Force).Count
+          Write-Host "Staged payload path validation passed for $fileCount files."
+
+          # Locate the Windows SDK MakeAppx utility.
+          $makeAppx = Get-ChildItem -Path "C:\Program Files (x86)\Windows Kits\10\bin" -Filter "MakeAppx.exe" -Recurse |
+            Where-Object { $_.FullName -match "\\x64\\MakeAppx.exe$" } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+
+          if (-not $makeAppx) { throw "Windows SDK MakeAppx.exe was not found." }
+
+          New-Item -ItemType Directory -Force -Path "dist\msix" | Out-Null
+          $outputPackage = Join-Path $env:RUNNER_TEMP "FamilyCalendarConverter.msix"
+          if (Test-Path $outputPackage) { Remove-Item -LiteralPath $outputPackage -Force }
+
+          Write-Host "Packaging from staging path: $packageRoot"
+          Write-Host "MakeAppx executable: $($makeAppx.FullName)"
+
+          # Use an explicit MakeAppx mapping file instead of directory enumeration.
+          # This gives MakeAppx a deterministic source-to-package path list and avoids
+          # relying on its recursive content-directory scanner for this large payload.
+          $mappingFile = Join-Path $env:RUNNER_TEMP "FccPackageMapping.txt"
+          $mappingLines = [System.Collections.Generic.List[string]]::new()
+          $mappingLines.Add("[Files]")
+
+          $payloadFiles = Get-ChildItem -LiteralPath $packageRoot -Recurse -File -Force |
+            Sort-Object FullName
+
+          foreach ($item in $payloadFiles) {
+            $relative = $item.FullName.Substring($packageRoot.Length).TrimStart([char[]]@([char]92, [char]47))
+            if ($item.FullName.Contains('"') -or $relative.Contains('"')) {
+              throw "A payload path contains a quote and cannot be represented safely in a MakeAppx mapping file: $relative"
+            }
+            $mappingLines.Add('"' + $item.FullName + '" "' + $relative + '"')
+          }
+
+          [System.IO.File]::WriteAllLines(
+            $mappingFile,
+            $mappingLines,
+            [System.Text.UTF8Encoding]::new($false)
+          )
+
+          Write-Host "Created explicit MakeAppx mapping file with $($payloadFiles.Count) entries."
+          & $makeAppx.FullName pack /v /f $mappingFile /p $outputPackage /o
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "MakeAppx mapping-file packaging failed. First 30 mapping entries:"
+            Get-Content -LiteralPath $mappingFile -TotalCount 31 | ForEach-Object { Write-Host $_ }
+            throw "MakeAppx failed to create the MSIX package from the explicit mapping file (exit code $LASTEXITCODE)."
+          }
+
+          Copy-Item -Path $outputPackage -Destination "dist\msix\FamilyCalendarConverter.msix" -Force
+
+          # Unpack the package and verify identity, executable, and OCR payload.
+          $validationRoot = Join-Path $env:RUNNER_TEMP "FccValidation"
+          if (Test-Path $validationRoot) { Remove-Item -LiteralPath $validationRoot -Recurse -Force }
+          & $makeAppx.FullName unpack /p $outputPackage /d $validationRoot /o
+          if ($LASTEXITCODE -ne 0) { throw "The generated MSIX could not be unpacked for validation." }
+
+          $manifest = Get-Content (Join-Path $validationRoot "AppxManifest.xml") -Raw
+          if ($manifest -notmatch 'MaplebyteSoftware.FamilyCalendarConverter' -or
+              $manifest -notmatch 'CN=0F3F37D3-3532-402C-B0B0-81AFCA0DA15D' -or
+              $manifest -notmatch 'Maplebyte Software') {
+            throw "The generated MSIX manifest does not contain the expected Store identity."
+          }
+
+          if (-not (Test-Path (Join-Path $validationRoot "FamilyCalendarConverter.exe")) -or
+              -not (Test-Path (Join-Path $validationRoot "_internal\ocr\tesseract.exe")) -or
+              -not (Test-Path (Join-Path $validationRoot "_internal\ocr\tessdata\eng.traineddata"))) {
+            throw "The MSIX is missing the application executable or bundled OCR resources."
+          }
+
+          Write-Host "MSIX package created and structurally validated."
+          Get-Item "dist\msix\FamilyCalendarConverter.msix" | Format-List Name, Length
+
+      - name: Upload Microsoft Store MSIX package
+        uses: actions/upload-artifact@v4
+        with:
+          name: FamilyCalendarConverter-MSIX
+          path: dist/msix/FamilyCalendarConverter.msix
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Windows application folder
+        uses: actions/upload-artifact@v4
+        with:
+          name: FamilyCalendarConverter-Windows
+          path: dist/FamilyCalendarConverter/
+          if-no-files-found: error
+          retention-days: 30
+ -or
                   $baseName -match $reservedPattern) {
                 $bad = $true
                 break
