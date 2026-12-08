@@ -211,6 +211,118 @@ jobs:
           Write-Host "Application remained running for 10 seconds; startup smoke test passed."
         shell: pwsh
 
+      - name: Create Microsoft Store MSIX package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $packageRoot = "msix\\Package"
+          $assets = Join-Path $packageRoot "Assets"
+          New-Item -ItemType Directory -Force -Path $assets | Out-Null
+
+          # Stage the complete PyInstaller onedir application, including bundled OCR.
+          Copy-Item -Path "dist\\FamilyCalendarConverter\\*" -Destination $packageRoot -Recurse -Force
+
+          # Create the PNG logo assets required by the MSIX manifest from the app icon.
+          @'
+          from pathlib import Path
+          from PIL import Image
+
+          source = Image.open("app\\resources\\app.ico").convert("RGBA")
+          for name, size in [
+              ("Square44x44Logo.png", 44),
+              ("Square150x150Logo.png", 150),
+              ("StoreLogo.png", 50),
+          ]:
+              image = source.resize((size, size), Image.Resampling.LANCZOS)
+              image.save(Path("msix") / "Package" / "Assets" / name, format="PNG")
+          '@ | Set-Content -Path "create_msix_assets.py" -Encoding UTF8
+          python create_msix_assets.py
+          if ($LASTEXITCODE -ne 0) { throw "Could not generate MSIX logo assets." }
+
+          # The Store identity must match the values assigned in Partner Center.
+          @'
+          <?xml version="1.0" encoding="utf-8"?>
+          <Package
+            xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+            xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+            xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+            xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+            IgnorableNamespaces="uap uap10 rescap">
+            <Identity
+              Name="MaplebyteSoftware.FamilyCalendarConverter"
+              Publisher="CN=0F3F37D3-3532-402C-B0B0-81AFCA0DA15D"
+              Version="1.0.0.0"
+              ProcessorArchitecture="x64" />
+            <Properties>
+              <DisplayName>Family Calendar Converter</DisplayName>
+              <PublisherDisplayName>Maplebyte Software</PublisherDisplayName>
+              <Description>Convert family schedules and documents into calendar files.</Description>
+              <Logo>Assets\\StoreLogo.png</Logo>
+            </Properties>
+            <Dependencies>
+              <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+            </Dependencies>
+            <Resources>
+              <Resource Language="en-us" />
+            </Resources>
+            <Applications>
+              <Application
+                Id="FamilyCalendarConverter"
+                Executable="FamilyCalendarConverter.exe"
+                uap10:RuntimeBehavior="packagedClassicApp"
+                uap10:TrustLevel="mediumIL">
+                <uap:VisualElements
+                  DisplayName="Family Calendar Converter"
+                  Description="Convert family schedules and documents into calendar files."
+                  Square150x150Logo="Assets\\Square150x150Logo.png"
+                  Square44x44Logo="Assets\\Square44x44Logo.png"
+                  BackgroundColor="#101827" />
+              </Application>
+            </Applications>
+            <Capabilities>
+              <rescap:Capability Name="runFullTrust" />
+            </Capabilities>
+          </Package>
+          '@ | Set-Content -Path (Join-Path $packageRoot "AppxManifest.xml") -Encoding UTF8
+
+          # Locate the Windows SDK MakeAppx utility and create an unsigned Store upload package.
+          $makeAppx = Get-ChildItem -Path "C:\\Program Files (x86)\\Windows Kits\\10\\bin" -Filter "MakeAppx.exe" -Recurse |
+            Where-Object { $_.FullName -match "\\\\x64\\\\MakeAppx.exe$" } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $makeAppx) { throw "Windows SDK MakeAppx.exe was not found." }
+
+          New-Item -ItemType Directory -Force -Path "dist\\msix" | Out-Null
+          & $makeAppx.FullName pack /d $packageRoot /p "dist\\msix\\FamilyCalendarConverter.msix" /o
+          if ($LASTEXITCODE -ne 0) { throw "MakeAppx failed to create the MSIX package." }
+
+          # Unpack the result as a structural validation and verify the manifest identity.
+          & $makeAppx.FullName unpack /p "dist\\msix\\FamilyCalendarConverter.msix" /d "msix\\Validation" /o
+          if ($LASTEXITCODE -ne 0) { throw "The generated MSIX could not be unpacked for validation." }
+          $manifest = Get-Content "msix\\Validation\\AppxManifest.xml" -Raw
+          if ($manifest -notmatch 'MaplebyteSoftware.FamilyCalendarConverter' -or
+              $manifest -notmatch 'CN=0F3F37D3-3532-402C-B0B0-81AFCA0DA15D' -or
+              $manifest -notmatch 'Maplebyte Software') {
+            throw "The generated MSIX manifest does not contain the expected Store identity."
+          }
+          if (-not (Test-Path "msix\\Validation\\FamilyCalendarConverter.exe") -or
+              -not (Test-Path "msix\\Validation\\_internal\\ocr\\tesseract.exe") -or
+              -not (Test-Path "msix\\Validation\\_internal\\ocr\\tessdata\\eng.traineddata")) {
+            throw "The MSIX is missing the application executable or bundled OCR resources."
+          }
+
+          Write-Host "MSIX package created and structurally validated."
+          Get-Item "dist\\msix\\FamilyCalendarConverter.msix" | Format-List Name,Length
+
+      - name: Upload Microsoft Store MSIX package
+        uses: actions/upload-artifact@v4
+        with:
+          name: FamilyCalendarConverter-MSIX
+          path: dist/msix/FamilyCalendarConverter.msix
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Upload Windows application folder
         uses: actions/upload-artifact@v4
         with:
