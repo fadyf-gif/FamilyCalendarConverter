@@ -408,36 +408,99 @@ jobs:
           Write-Host "Packaging from staging path: $packageRoot"
           Write-Host "MakeAppx executable: $($makeAppx.FullName)"
 
-          # Use an explicit MakeAppx mapping file instead of directory enumeration.
-          # This gives MakeAppx a deterministic source-to-package path list and avoids
-          # relying on its recursive content-directory scanner for this large payload.
-          $mappingFile = Join-Path $env:RUNNER_TEMP "FccPackageMapping.txt"
-          $mappingLines = [System.Collections.Generic.List[string]]::new()
-          $mappingLines.Add("[Files]")
+          # Use an explicit MakeAppx mapping file (source path -> package path).
+          function New-MappingFile($mapEntries, $mapPath) {
+            $mapLines = [System.Collections.Generic.List[string]]::new()
+            $mapLines.Add("[Files]")
+            foreach ($entry in $mapEntries) {
+              $mapLines.Add('"' + $entry.Source + '" "' + $entry.Target + '"')
+            }
+            [System.IO.File]::WriteAllLines($mapPath, $mapLines, [System.Text.UTF8Encoding]::new($false))
+          }
 
+          # Quick uncompressed test pack of the manifest, logos and the given files.
+          function Test-Pack($testEntries) {
+            $testMap = Join-Path $env:RUNNER_TEMP "FccTestMapping.txt"
+            $testOut = Join-Path $env:RUNNER_TEMP "FccTest.msix"
+            New-MappingFile (@($baseEntries) + @($testEntries)) $testMap
+            if (Test-Path $testOut) { Remove-Item -LiteralPath $testOut -Force }
+            & $makeAppx.FullName pack /nc /f $testMap /p $testOut /o *> $null
+            return ($LASTEXITCODE -eq 0)
+          }
+
+          $mappingFile = Join-Path $env:RUNNER_TEMP "FccPackageMapping.txt"
           $payloadFiles = Get-ChildItem -LiteralPath $packageRoot -Recurse -File -Force |
             Sort-Object FullName
 
+          $entries = @()
           foreach ($item in $payloadFiles) {
             $relative = $item.FullName.Substring($packageRoot.Length).TrimStart([char[]]@([char]92, [char]47))
             if ($item.FullName.Contains('"') -or $relative.Contains('"')) {
               throw "A payload path contains a quote and cannot be represented safely in a MakeAppx mapping file: $relative"
             }
-            $mappingLines.Add('"' + $item.FullName + '" "' + $relative + '"')
+            $entries += [pscustomobject]@{ Source = $item.FullName; Target = $relative }
           }
 
-          [System.IO.File]::WriteAllLines(
-            $mappingFile,
-            $mappingLines,
-            [System.Text.UTF8Encoding]::new($false)
-          )
+          $baseEntries = @($entries | Where-Object { $_.Target -eq "AppxManifest.xml" -or $_.Target -like "Assets\*" })
+          $restEntries = @($entries | Where-Object { $baseEntries -notcontains $_ })
 
-          Write-Host "Created explicit MakeAppx mapping file with $($payloadFiles.Count) entries."
+          New-MappingFile $entries $mappingFile
+          Write-Host "Created explicit MakeAppx mapping file with $($entries.Count) entries."
           & $makeAppx.FullName pack /v /f $mappingFile /p $outputPackage /o
+
           if ($LASTEXITCODE -ne 0) {
-            Write-Host "MakeAppx mapping-file packaging failed. First 30 mapping entries:"
-            Get-Content -LiteralPath $mappingFile -TotalCount 31 | ForEach-Object { Write-Host $_ }
-            throw "MakeAppx failed to create the MSIX package from the explicit mapping file (exit code $LASTEXITCODE)."
+            Write-Host "Full MakeAppx packaging failed. Searching for the individual files it rejects..."
+            if (-not (Test-Pack @())) {
+              throw "MakeAppx rejects the manifest or logo files themselves."
+            }
+
+            $rejected = @()
+            $remaining = @($restEntries)
+            for ($round = 1; $round -le 15; $round++) {
+              if (Test-Pack $remaining) { break }
+
+              $candidates = @($remaining)
+              while ($candidates.Count -gt 1) {
+                $half = [int][math]::Ceiling($candidates.Count / 2)
+                $firstHalf = @($candidates[0..($half - 1)])
+                if (-not (Test-Pack $firstHalf)) {
+                  $candidates = $firstHalf
+                } else {
+                  $candidates = @($candidates[$half..($candidates.Count - 1)])
+                }
+              }
+
+              $badEntry = $candidates[0]
+              if (Test-Pack @($badEntry)) {
+                throw "Could not isolate a single rejected file; the failure depends on a combination of files."
+              }
+
+              Write-Host "MAKEAPPX-REJECTED: $($badEntry.Target)"
+              $rejected += $badEntry
+              $remaining = @($remaining | Where-Object { -not [object]::ReferenceEquals($_, $badEntry) })
+            }
+
+            if ($rejected.Count -eq 0) {
+              throw "MakeAppx failed on the full payload, but no single file could be blamed."
+            }
+            if (-not (Test-Pack $remaining)) {
+              throw "MakeAppx still fails after excluding $($rejected.Count) file(s); there are more than 15 problem files."
+            }
+
+            $criticalRejected = @($rejected | Where-Object { $_.Target -match '\.(exe|dll|pyd)$' })
+            if ($criticalRejected.Count -gt 0) {
+              $criticalRejected | ForEach-Object { Write-Host "CRITICAL-REJECTED: $($_.Target)" }
+              throw "MakeAppx rejects a program file, which cannot be left out of the package."
+            }
+
+            Write-Host "Excluding $($rejected.Count) file(s) that MakeAppx rejects:"
+            $rejected | ForEach-Object { Write-Host "EXCLUDED-BY-MAKEAPPX: $($_.Target)" }
+
+            New-MappingFile (@($baseEntries) + @($remaining)) $mappingFile
+            & $makeAppx.FullName pack /v /f $mappingFile /p $outputPackage /o
+            if ($LASTEXITCODE -ne 0) {
+              throw "MakeAppx failed to create the MSIX package even after excluding the rejected files (exit code $LASTEXITCODE)."
+            }
           }
 
           Copy-Item -Path $outputPackage -Destination "dist\msix\FamilyCalendarConverter.msix" -Force
