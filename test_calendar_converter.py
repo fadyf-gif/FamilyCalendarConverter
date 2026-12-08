@@ -44,6 +44,59 @@ class CalendarConverterTests(unittest.TestCase):
         self.assertEqual(events[0].category, EventCategory.SCHOOL)
         self.assertTrue(events[0].all_day)
 
+
+    def test_pdf_weekly_agenda_layout_keeps_title_and_following_time(self):
+        pages = ["""Family Weekly Agenda
+December 14-20, 2026 - Test calendar for Family Calendar Converter
+Mon, December 14, 2026 | Soccer Practice
+06:00 PM - 07:30 PM | North London Community Centre
+Weekly soccer practice for Child 1
+Tue, December 15, 2026 | School PA Day
+All day | School
+No school for students; professional activity day for staff
+Wed, December 16, 2026 | Dentist Appointment
+10:30 AM - 11:15 AM | Bright Smiles Dental, 123 Main Street
+Child 2 routine dental cleaning
+"""]
+        events = extract_events(pages, "weekly_agenda.pdf")
+
+        self.assertEqual(len(events), 3)
+        self.assertEqual(events[0].title, "Soccer Practice")
+        self.assertEqual(events[0].start_date, date(2026, 12, 14))
+        self.assertEqual(events[0].start_time, time(18, 0))
+        self.assertEqual(events[0].end_time, time(19, 30))
+        self.assertEqual(events[0].location, "North London Community Centre")
+        self.assertIn("Weekly soccer practice", events[0].description)
+        self.assertEqual(events[1].title, "School PA Day")
+        self.assertTrue(events[1].all_day)
+        self.assertEqual(events[2].title, "Dentist Appointment")
+        self.assertEqual(events[2].start_time, time(10, 30))
+        self.assertEqual(events[2].end_time, time(11, 15))
+
+    def test_excel_header_is_not_imported_and_columns_are_mapped(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "weekly_agenda.xlsx"
+            workbook = Workbook()
+            sheet = workbook.active
+            sheet.title = "Weekly Agenda"
+            sheet.append(["Event", "Date", "Start Time", "End Time", "Location", "Description"])
+            sheet.append(["Soccer Practice", "December 14, 2026", "06:00 PM", "07:30 PM",
+                          "North London Community Centre", "Weekly soccer practice"])
+            sheet.append(["School PA Day", "December 15, 2026", "All day", "",
+                          "School", "No school"])
+            workbook.save(path)
+
+            result = read_document(path)
+            events = extract_events(result.pages, str(path))
+
+            self.assertEqual(len(events), 2)
+            self.assertEqual(events[0].title, "Soccer Practice")
+            self.assertEqual(events[0].start_time, time(18, 0))
+            self.assertEqual(events[0].end_time, time(19, 30))
+            self.assertEqual(events[0].location, "North London Community Centre")
+            self.assertEqual(events[1].title, "School PA Day")
+            self.assertTrue(events[1].all_day)
+
     def test_duplicate_detection(self):
         event_one = ExtractedEvent(
             title="Soccer Practice",
