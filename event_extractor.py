@@ -8,24 +8,12 @@ from app.extraction.date_parser import parse_date, parse_time_range
 
 CATEGORY_RULES = [
     (r"\b(pa day|p\.?a\.? day|professional activity day|pd day)\b", EventCategory.SCHOOL),
-    (r"\b(holiday|statutory holiday|closure|closed|no school)\b", EventCategory.HOLIDAY),
-    (
-        r"\b(soccer|hockey|baseball|basketball|swim|gymnastics|dance|karate|practice|game|tournament)\b",
-        EventCategory.SPORTS,
-    ),
-    (
-        r"\b(doctor|dentist|appointment|clinic|vaccination|medical)\b",
-        EventCategory.MEDICAL,
-    ),
-    (r"\b(birthday|family|dinner|visit|party)\b", EventCategory.FAMILY),
-    (
-        r"\b(scout|club|lesson|music|piano|art|camp|activity)\b",
-        EventCategory.ACTIVITIES,
-    ),
-    (
-        r"\b(school|class|classroom|teacher|curriculum|report card|interview)\b",
-        EventCategory.SCHOOL,
-    ),
+    (r"\b(holiday|statutory holiday|closure|closed|no school|winter break)\b", EventCategory.HOLIDAY),
+    (r"\b(soccer|hockey|baseball|basketball|swim|gymnastics|dance|karate|practice|game|tournament)\b", EventCategory.SPORTS),
+    (r"\b(doctor|dentist|appointment|clinic|vaccination|medical)\b", EventCategory.MEDICAL),
+    (r"\b(birthday|family|dinner|visit|party|grocery|shopping|library)\b", EventCategory.FAMILY),
+    (r"\b(scout|club|lesson|music|piano|art|camp|activity)\b", EventCategory.ACTIVITIES),
+    (r"\b(school|class|classroom|teacher|curriculum|report card|interview)\b", EventCategory.SCHOOL),
 ]
 
 RECURRENCE_PATTERNS = [
@@ -42,92 +30,152 @@ RECURRENCE_PATTERNS = [
     (r"\bmonthly\b", "FREQ=MONTHLY"),
 ]
 
+DATE_RANGE_HEADER = re.compile(
+    r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|"
+    r"dec(?:ember)?)\s+\d{1,2}\s*[-–—]\s*\d{1,2},?\s+\d{4}\b",
+    re.IGNORECASE,
+)
+HEADER_WORDS = {"event", "date", "start time", "end time", "time", "location", "description"}
+
 
 def extract_events(
     pages: Iterable[str],
     source_file: str,
     preferred_date_format: str = "auto",
 ) -> list[ExtractedEvent]:
+    """Extract events from both row-oriented spreadsheets and line-oriented documents."""
     events: list[ExtractedEvent] = []
-    current_title = ""
 
     for page_number, page in enumerate(pages, start=1):
-        for raw_line in page.splitlines():
-            line = raw_line.strip()
+        lines = [line.strip() for line in page.splitlines() if line.strip()]
+        last_event: ExtractedEvent | None = None
+        last_event_line = -1
 
-            if not line:
+        for line_number, line in enumerate(lines):
+            if line.lower().startswith("sheet:") or DATE_RANGE_HEADER.search(line):
                 continue
 
-            parsed = parse_date(line, preferred_date_format)
-
-            if not parsed.value and looks_like_title(line):
-                current_title = clean_title(line)
+            fields = [part.strip() for part in line.split("|")]
+            normalized = {re.sub(r"\s+", " ", part.lower()).strip(": ") for part in fields}
+            if normalized and normalized.issubset(HEADER_WORDS):
+                continue
+            if len(fields) > 1 and fields[0].strip().lower() in {"event", "title", "activity"}:
                 continue
 
-            if not parsed.value:
-                continue
-
-            start_time, end_time = parse_time_range(line)
-            all_day = start_time is None
-            title = current_title or clean_title(line)
-            warnings: list[str] = []
-
-            if parsed.ambiguous:
-                warnings.append("Ambiguous date format; confirm the intended date.")
-                warnings.append(parsed.format_used)
-
-            if all_day and not contains_all_day_keyword(line):
-                warnings.append("No time found; imported as an all-day event.")
-
-            end_date = parsed.value
-            range_match = re.search(
-                r"\b(?:to|through|until|-|\u2013)\b",
-                line,
-                re.IGNORECASE,
+            # Spreadsheet rows have an explicit Event | Date | Start | End | Location | Description layout.
+            structured_date = parse_date(fields[1], preferred_date_format) if len(fields) >= 2 else None
+            parsed = structured_date if structured_date and structured_date.value else parse_date(
+                line, preferred_date_format
             )
 
-            if range_match:
-                dates_in_line = re.findall(
-                    r"\b\d{1,2}/\d{1,2}/\d{4}\b|\b\d{4}-\d{1,2}-\d{1,2}\b",
-                    line,
-                )
+            if parsed.value:
+                if structured_date and structured_date.value:
+                    title = clean_title(fields[0])
+                    time_text = " ".join(fields[2:4]) if len(fields) >= 4 else line
+                    location = fields[4] if len(fields) >= 5 else ""
+                    description = fields[5] if len(fields) >= 6 else ""
+                    start_time, end_time = parse_time_range(time_text)
+                    all_day = contains_all_day_keyword(time_text)
+                    if all_day:
+                        start_time = end_time = None
+                else:
+                    # In PDFs, the date and title commonly share a line, while time/location
+                    # are printed on the following line.
+                    title = title_from_dated_line(line, fields)
+                    start_time, end_time = parse_time_range(line)
+                    location = ""
+                    description = ""
+                    all_day = contains_all_day_keyword(line)
 
-                if len(dates_in_line) >= 2:
-                    second = parse_date(dates_in_line[-1], preferred_date_format)
+                warnings: list[str] = []
+                if parsed.ambiguous:
+                    warnings.append("Ambiguous date format; confirm the intended date.")
+                    warnings.append(parsed.format_used)
+                if start_time is None and not all_day:
+                    warnings.append("No time found; imported as an all-day event.")
 
-                    if second.value and second.value >= parsed.value:
-                        end_date = second.value
-
-            events.append(
-                ExtractedEvent(
-                    title=title,
+                event = ExtractedEvent(
+                    title=title or "Untitled event",
                     start_date=parsed.value,
-                    end_date=end_date,
+                    end_date=parsed.value,
                     start_time=start_time,
                     end_time=end_time,
-                    all_day=all_day,
-                    location=extract_location(line),
-                    description=line,
-                    category=classify(line),
-                    recurrence_rule=detect_recurrence(line),
+                    all_day=all_day or start_time is None,
+                    location=clean_title(location) if location else "",
+                    description=description.strip(),
+                    category=classify(" ".join((title, description, line))),
+                    recurrence_rule=detect_recurrence(" ".join((title, description, line))),
                     needs_review=bool(warnings),
                     warnings=warnings,
                     source_file=source_file,
                     source_page=page_number,
                     raw_text=line,
                 )
-            )
+                events.append(event)
+                last_event = event
+                last_event_line = line_number
+                continue
 
-            current_title = ""
+            # Attach the immediately following detail lines to the event just created.
+            if last_event is not None and line_number == last_event_line + 1:
+                detail_fields = [part.strip() for part in line.split("|")]
+                if contains_all_day_keyword(line):
+                    last_event.all_day = True
+                    last_event.start_time = None
+                    last_event.end_time = None
+                    if len(detail_fields) > 1:
+                        last_event.location = detail_fields[1]
+                else:
+                    detail_start, detail_end = parse_time_range(line)
+                    if detail_start is not None:
+                        last_event.start_time = detail_start
+                        last_event.end_time = detail_end
+                        last_event.all_day = False
+                        last_event.warnings = [
+                            warning for warning in last_event.warnings
+                            if "No time found" not in warning
+                        ]
+                        last_event.needs_review = bool(last_event.warnings)
+                        if len(detail_fields) > 1:
+                            last_event.location = detail_fields[1]
+                    elif not line.lower().startswith(("page ", "sheet:")):
+                        if not last_event.location and len(detail_fields) > 1:
+                            last_event.location = detail_fields[-1]
+                        last_event.description = " ".join(
+                            part for part in (last_event.description, line) if part
+                        )
+                last_event.raw_text = " | ".join(
+                    part for part in (last_event.raw_text, line) if part
+                )
+                last_event_line = line_number
+            else:
+                last_event = None
+                last_event_line = -1
 
     return events
 
 
+def title_from_dated_line(line: str, fields: list[str]) -> str:
+    if len(fields) > 1:
+        first_date = parse_date(fields[0])
+        if first_date.value:
+            return clean_title(fields[1])
+    # Legacy single-line format: "PA Day - September 8, 2026".
+    date_match = re.search(
+        r"\b(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/\d{4}|"
+        r"[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{4}|\d{1,2}\s+[A-Za-z]{3,9}\.?,?\s+\d{4})\b",
+        line,
+    )
+    if date_match:
+        title = line[:date_match.start()] + line[date_match.end():]
+        return clean_title(title)
+    return clean_title(line)
+
+
 def looks_like_title(line: str) -> bool:
-    return (
-        3 <= len(line) <= 120
-        and not line.lower().startswith(("page ", "sheet:", "date", "time"))
-        and not re.fullmatch(r"[\d\s/:.\-|]+", line)
+    return 3 <= len(line) <= 120 and not line.lower().startswith(
+        ("page ", "sheet:", "date", "time", "family weekly agenda")
     )
 
 
@@ -139,30 +187,22 @@ def clean_title(line: str) -> str:
 
 def classify(text: str) -> EventCategory:
     lowered = text.lower()
-
     for pattern, category in CATEGORY_RULES:
         if re.search(pattern, lowered):
             return category
-
     return EventCategory.OTHER
 
 
 def detect_recurrence(text: str) -> str:
     lowered = text.lower()
-
     for pattern, rule in RECURRENCE_PATTERNS:
         if re.search(pattern, lowered):
             return rule
-
     return ""
 
 
 def extract_location(text: str) -> str:
-    match = re.search(
-        r"(?:at|location:|venue:)\s+([^|]+)",
-        text,
-        re.IGNORECASE,
-    )
+    match = re.search(r"(?:at|location:|venue:)\s+([^|]+)", text, re.IGNORECASE)
     return match.group(1).strip() if match else ""
 
 
@@ -172,6 +212,6 @@ def contains_all_day_keyword(text: str) -> bool:
         keyword in lowered
         for keyword in (
             "holiday", "closure", "closed", "pa day", "p.a. day",
-            "pd day", "no school", "all day",
+            "pd day", "no school", "all day", "winter break",
         )
     )
