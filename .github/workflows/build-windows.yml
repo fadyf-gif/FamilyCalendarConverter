@@ -300,7 +300,7 @@ jobs:
           $outputPackage = Join-Path $env:RUNNER_TEMP "FamilyCalendarConverter.msix"
           Write-Host "Packaging from short staging path: $packageRoot"
           Write-Host "Writing temporary package: $outputPackage"
-          & $makeAppx.FullName pack /d $packageRoot /p $outputPackage /o
+          & $makeAppx.FullName pack /v /d $packageRoot /p $outputPackage /o
           if ($LASTEXITCODE -ne 0) { throw "MakeAppx failed to create the MSIX package (exit code $LASTEXITCODE)." }
 
           New-Item -ItemType Directory -Force -Path "dist\msix" | Out-Null
