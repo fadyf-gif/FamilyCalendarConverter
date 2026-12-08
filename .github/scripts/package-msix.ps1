@@ -24,6 +24,20 @@ foreach ($path in @($packageRoot, $validationRoot)) {
 New-Item -ItemType Directory -Path $packageRoot -Force | Out-Null
 Copy-Item -Path (Join-Path $sourceApp "*") -Destination $packageRoot -Recurse -Force
 
+# python-docx 1.2.0 ships an unpacked editable source template directory.
+# Its runtime API uses docx/templates/default.docx instead; the unpacked
+# source directory is not read at runtime and contains the MSIX-invalid
+# package path _rels/.rels. Remove only this non-runtime build artifact.
+$docxSourceTemplate = Join-Path $packageRoot "_internal\docx\templates\default-docx-template"
+$docxRuntimeTemplate = Join-Path $packageRoot "_internal\docx\templates\default.docx"
+if (-not (Test-Path -LiteralPath $docxRuntimeTemplate -PathType Leaf)) {
+    throw "python-docx runtime template is missing: _internal\docx\templates\default.docx"
+}
+if (Test-Path -LiteralPath $docxSourceTemplate -PathType Container) {
+    Remove-Item -LiteralPath $docxSourceTemplate -Recurse -Force
+    Write-Host "Excluded python-docx editable source template; retained default.docx runtime template."
+}
+
 # Create required MSIX logo assets from the application's existing icon.
 $assetsPath = Join-Path $packageRoot "Assets"
 New-Item -ItemType Directory -Path $assetsPath -Force | Out-Null
