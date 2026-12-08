@@ -416,8 +416,7 @@ jobs:
             Sort-Object FullName
 
           foreach ($item in $payloadFiles) {
-            $relative = $item.FullName.Substring($packageRoot.Length).TrimStart([char[]]@('\\', '/'))
-            $relative = $relative -replace '/', '\\'
+            $relative = $item.FullName.Substring($packageRoot.Length).TrimStart([char[]]@([char]92, [char]47))
             if ($item.FullName.Contains('"') -or $relative.Contains('"')) {
               throw "A payload path contains a quote and cannot be represented safely in a MakeAppx mapping file: $relative"
             }
