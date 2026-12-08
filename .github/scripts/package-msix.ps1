@@ -120,16 +120,41 @@ $expectedFiles = @(Get-ChildItem -LiteralPath $packageRoot -Recurse -File -Force
 Write-Host "MSIX staging contains $($expectedFiles.Count) files."
 Write-Host "Staging root: $packageRoot"
 
-# Locate MakeAppx from the installed Windows SDK.
-$sdkBin = Join-Path $env:ProgramFiles "Windows Kits\10\bin"
-$makeAppx = Get-ChildItem -Path $sdkBin -Filter "MakeAppx.exe" -Recurse -ErrorAction Stop |
-    Where-Object { $_.FullName -match "\\x64\\MakeAppx.exe$" } |
-    Sort-Object FullName -Descending |
-    Select-Object -First 1
-if (-not $makeAppx) {
-    throw "Windows SDK MakeAppx.exe was not found under $sdkBin."
+# Locate MakeAppx in the Windows SDK. Microsoft documents the standard
+# installation under Program Files (x86), not Program Files.
+$sdkRoots = @(
+    (Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"),
+    (Join-Path $env:ProgramFiles "Windows Kits\10\bin")
+) | Select-Object -Unique
+
+$makeAppxCandidates = @()
+foreach ($sdkRoot in $sdkRoots) {
+    if (Test-Path -LiteralPath $sdkRoot -PathType Container) {
+        $makeAppxCandidates += Get-ChildItem -LiteralPath $sdkRoot -Filter "MakeAppx.exe" -File -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.Directory.Name -eq "x64" }
+    }
 }
 
+# Also support the Windows SDK App Certification Kit fallback location.
+$appCertificationKitPaths = @(
+    (Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\App Certification Kit\MakeAppx.exe"),
+    (Join-Path $env:ProgramFiles "Windows Kits\10\App Certification Kit\MakeAppx.exe")
+)
+foreach ($candidatePath in $appCertificationKitPaths) {
+    if (Test-Path -LiteralPath $candidatePath -PathType Leaf) {
+        $makeAppxCandidates += Get-Item -LiteralPath $candidatePath
+    }
+}
+
+$makeAppx = $makeAppxCandidates |
+    Sort-Object -Property FullName -Descending |
+    Select-Object -First 1
+
+if (-not $makeAppx) {
+    Write-Host "Windows SDK locations checked:"
+    $sdkRoots | ForEach-Object { Write-Host "  $_" }
+    throw "MakeAppx.exe was not found. The Windows SDK must be installed on this runner."
+}
 if (Test-Path -LiteralPath $outputPackage) {
     Remove-Item -LiteralPath $outputPackage -Force
 }
