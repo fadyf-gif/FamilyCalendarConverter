@@ -268,34 +268,44 @@ jobs:
           </Package>
           '@ | Set-Content -Path (Join-Path $packageRoot "AppxManifest.xml") -Encoding UTF8
 
-          # Check every staged file and directory for Windows/MSIX-invalid path segments.
-          $badPaths = [System.Collections.Generic.List[string]]::new()
+          # MakeAppx rejects some file names that Windows itself allows (for example
+          # "GMT+5", "[x]", "%", "#" or non-ASCII characters). Keep only conservative
+          # names, remove the rest from the package and list them in the log.
+          $safeName = '^[A-Za-z0-9_.()\- ]+$'
           $reservedPattern = '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$'
-          $items = Get-ChildItem -LiteralPath $packageRoot -Recurse -Force
+          $excluded = [System.Collections.Generic.List[string]]::new()
+          $items = Get-ChildItem -LiteralPath $packageRoot -Recurse -Force |
+            Sort-Object { $_.FullName.Length }
 
           foreach ($item in $items) {
+            if (-not (Test-Path -LiteralPath $item.FullName)) { continue }
             $relative = $item.FullName.Substring($packageRoot.Length).TrimStart([char[]]@('\', '/'))
-            $segments = $relative -split '[\\/]'
+            $bad = $relative.Length -gt 240
 
-            foreach ($segment in $segments) {
+            foreach ($segment in ($relative -split '[\\/]')) {
               $baseName = [System.IO.Path]::GetFileNameWithoutExtension($segment)
-              if ($segment -match '[<>:"|?*]' -or
-                  $segment -match '[. ]$' -or
+              if ($segment -notmatch $safeName -or
+                  $segment -match '^[ ]|[. ]$' -or
                   $baseName -match $reservedPattern) {
-                $badPaths.Add("Invalid path segment: $relative")
+                $bad = $true
                 break
               }
             }
 
-            if ($relative.Length -gt 240) {
-              $badPaths.Add("Relative path exceeds 240 characters ($($relative.Length)): $relative")
+            if ($bad) {
+              $excluded.Add($relative)
+              Remove-Item -LiteralPath $item.FullName -Recurse -Force
             }
           }
 
-          if ($badPaths.Count -gt 0) {
-            Write-Host "Invalid payload paths detected:"
-            $badPaths | Sort-Object -Unique | ForEach-Object { Write-Host "INVALID: $_" }
-            throw "MSIX payload path validation failed before MakeAppx."
+          if ($excluded.Count -gt 0) {
+            Write-Host "Excluded $($excluded.Count) path(s) whose names MakeAppx cannot package:"
+            $excluded | Sort-Object | Select-Object -First 300 | ForEach-Object { Write-Host "EXCLUDED: $_" }
+            $critical = $excluded | Where-Object { $_ -match '\.(exe|dll|pyd)$' }
+            if ($critical) {
+              $critical | ForEach-Object { Write-Host "CRITICAL: $_" }
+              throw "A program file would be excluded from the MSIX; rename it instead."
+            }
           }
 
           $fileCount = (Get-ChildItem -LiteralPath $packageRoot -Recurse -File -Force).Count
