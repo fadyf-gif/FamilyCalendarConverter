@@ -268,6 +268,51 @@ jobs:
           </Package>
           '@ | Set-Content -Path (Join-Path $packageRoot "AppxManifest.xml") -Encoding UTF8
 
+          # Some bundled OCR program files have names MakeAppx rejects (for example
+          # "libstdc++-6.dll"). Rename them in this MSIX copy using same-length names and
+          # patch the references inside the OCR programs so Tesseract still loads them.
+          @'
+          import os
+          import re
+          from pathlib import Path
+
+          root = Path(os.environ["FCC_PACKAGE_ROOT"]) / "_internal" / "ocr"
+          safe = re.compile(r"^[A-Za-z0-9_.()\- ]+$")
+          types = {".dll", ".exe"}
+          renames = {}
+          for path in sorted(root.rglob("*")):
+              if (path.is_file() and path.suffix.lower() in types
+                      and not safe.match(path.name) and path.name.isascii()):
+                  new_name = re.sub(r"[^A-Za-z0-9_.()\- ]", "x", path.name)
+                  target = path.with_name(new_name)
+                  if target.exists():
+                      raise SystemExit("Cannot rename " + path.name + ": " + new_name + " already exists")
+                  path.rename(target)
+                  renames[path.name] = new_name
+                  print("RENAMED", path.name, "->", new_name)
+
+          if renames:
+              for path in root.rglob("*"):
+                  if not path.is_file() or path.suffix.lower() not in types:
+                      continue
+                  original = path.read_bytes()
+                  data = original
+                  for old, new in renames.items():
+                      data = data.replace(old.encode("ascii"), new.encode("ascii"))
+                      data = data.replace(old.lower().encode("ascii"), new.lower().encode("ascii"))
+                  if data != original:
+                      path.write_bytes(data)
+                      print("PATCHED references in", path.name)
+          '@ | Set-Content -Path "fix_msix_names.py" -Encoding UTF8
+          python fix_msix_names.py
+          if ($LASTEXITCODE -ne 0) { throw "Could not make the OCR file names MSIX-safe." }
+
+          $tesseract = Join-Path $packageRoot "_internal\ocr\tesseract.exe"
+          $check = Start-Process -FilePath $tesseract -ArgumentList "--version" -Wait -PassThru -NoNewWindow
+          if ($check.ExitCode -ne 0) {
+            throw "Bundled tesseract.exe does not start in the MSIX copy (exit code $($check.ExitCode))."
+          }
+
           # MakeAppx rejects some file names that Windows itself allows (for example
           # "GMT+5", "[x]", "%", "#" or non-ASCII characters). Keep only conservative
           # names, remove the rest from the package and list them in the log.
