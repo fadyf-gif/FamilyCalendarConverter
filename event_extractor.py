@@ -163,15 +163,15 @@ def extract_events(
                 pending_title = ""
                 continue
 
-            # A title line directly followed by a dated line starts a new event;
-            # it must not be absorbed as a detail of the previous event.
+            # Photo cards: a title line directly followed by a "date | time" line
+            # starts a new event; it must not be absorbed by the previous event.
             next_line = lines[position + 1] if position + 1 < len(lines) else ""
             if (
                 last_event is not None
                 and "|" not in line
                 and parse_time_range(line)[0] is None
                 and looks_like_title(line)
-                and parse_date(next_line, preferred_date_format).value
+                and is_date_time_line(next_line, preferred_date_format)
             ):
                 pending_title = clean_title(line)
                 last_event = None
@@ -264,6 +264,18 @@ def is_calendar_range_heading(line: str) -> bool:
             "test calendar", "calendar for", "weekly agenda",
             "family agenda", "week of", "calendar overview",
         )
+    )
+
+
+def is_date_time_line(line: str, preferred_date_format: str = "auto") -> bool:
+    """True for a card line such as "Monday, December 14, 2026 | 6:00 PM to 7:30 PM"."""
+    fields = [part.strip() for part in line.split("|")]
+    if len(fields) < 2 or not parse_date(fields[0], preferred_date_format).value:
+        return False
+    value = fields[1]
+    return (
+        parse_time_range(value)[0] is not None
+        or re.sub(r"[\s-]+", "", value.lower()) == "allday"
     )
 
 
