@@ -367,8 +367,8 @@ jobs:
               $baseName = [System.IO.Path]::GetFileNameWithoutExtension($segment)
               if ($segment -notmatch $safeName -or
                   $segment -match '^\.' -or
-                  $segment -match '^[ ]|[. ]                  $baseName -match $reservedPattern) {
-                $bad = $true
+                  $segment -match '^[ ]|[. ]$' -or
+                  $baseName -match $reservedPattern) {
                 break
               }
             }
