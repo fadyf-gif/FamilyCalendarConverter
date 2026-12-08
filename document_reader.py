@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import calendar
 import csv
+import difflib
 import os
 import re
 from datetime import date
@@ -403,6 +404,194 @@ def parse_calendar_grid(words, image_boxes, page_size):
     return [item[2] for item in found]
 
 
+SHIFT_TEXT = re.compile(
+    r'^(?P<name>[^\W\d_][^\d]*?)\s+(?P<start>\d{3,4})\s*[-\u2013\u2014~]\s*(?P<end>\d{3,4})'
+    r'\s*(?P<flag>\*{0,3})\s*(?P<rest>.*)$')
+REVIEW_PHOTO = 'REVIEW: Read from a photo; check the text and the date.'
+REVIEW_FLAGGED = 'REVIEW: This shift is marked with ** on the schedule; check the note.'
+
+
+def clock_text(value):
+    digits = value.zfill(4)
+    hours, minutes = int(digits[:2]), int(digits[2:])
+    if hours == 24:
+        hours = 0
+    if hours > 23 or minutes > 59:
+        return None
+    suffix = 'AM' if hours < 12 else 'PM'
+    return f'{hours % 12 or 12}:{minutes:02d} {suffix}'
+
+
+def weekday_index(text):
+    cleaned = re.sub(r'[^a-z]', '', text.lower())
+    if len(cleaned) < 6:
+        return None
+    if cleaned in WEEKDAY_NAMES:
+        return WEEKDAY_NAMES.index(cleaned)
+    close = difflib.get_close_matches(cleaned, WEEKDAY_NAMES, n=1, cutoff=0.8)
+    return WEEKDAY_NAMES.index(close[0]) if close else None
+
+
+def parse_schedule_grid(words, today=None):
+    """Read a spreadsheet-style schedule from OCR word boxes: repeated weekday
+    header bands, a row of day numbers under each band, and one cell of text per
+    day. The year is worked out from the weekdays. Returns event lines or None."""
+    today = today or date.today()
+    words = [(float(w[0]), float(w[1]), float(w[2]), float(w[3]), str(w[4]).strip()) for w in words]
+    words = [w for w in words if w[4]]
+
+    heads = sorted(((w, weekday_index(w[4])) for w in words if weekday_index(w[4]) is not None),
+                   key=lambda item: item[0][1])
+    clusters = []
+    for word, index in heads:
+        tolerance = max(8.0, 0.6 * (word[3] - word[1]))
+        for cluster in clusters:
+            if abs(cluster[0][0][1] - word[1]) <= tolerance:
+                cluster.append((word, index))
+                break
+        else:
+            clusters.append([(word, index)])
+    bands = [c for c in clusters if len({i for _, i in c}) >= 4]
+    if not bands:
+        return None
+    bands.sort(key=lambda c: c[0][0][1])
+
+    points = [(index, (word[0] + word[2]) / 2) for band in bands for word, index in band]
+    mean_i = sum(p[0] for p in points) / len(points)
+    mean_x = sum(p[1] for p in points) / len(points)
+    spread = sum((p[0] - mean_i) ** 2 for p in points)
+    if spread == 0:
+        return None
+    pitch = sum((p[0] - mean_i) * (p[1] - mean_x) for p in points) / spread
+    first_center = mean_x - mean_i * pitch
+    if pitch <= 0:
+        return None
+
+    def column_of(x):
+        index = int((x - (first_center - pitch / 2)) // pitch)
+        return index if 0 <= index < 7 else None
+
+    band_words = {id(word) for band in bands for word, _ in band}
+    regions = []
+    for number, band in enumerate(bands):
+        band_top = min(w[1] for w, _ in band)
+        band_bottom = max(w[3] for w, _ in band)
+        limit = bands[number + 1][0][0][1] if number + 1 < len(bands) else max(w[3] for w in words) + 1
+        regions.append((band_bottom, limit, band_bottom - band_top))
+
+    sequence = []
+    cells = {}
+    region_content = {}
+    for number, (top, limit, band_height) in enumerate(regions):
+        inside = [w for w in words if top - 2 <= w[1] < limit - 2 and id(w) not in band_words
+                  and column_of((w[0] + w[2]) / 2) is not None]
+        numbers = [w for w in inside if w[4].isdigit() and 1 <= int(w[4]) <= 31 and w[1] - top < 2.5 * band_height]
+        if len(numbers) < 4:
+            continue
+        date_top = min(w[1] for w in numbers)
+        date_row = [w for w in numbers if abs(w[1] - date_top) <= 0.7 * band_height]
+        date_row.sort(key=lambda w: w[0])
+        date_bottom = max(w[3] for w in date_row)
+        labels = {}
+        for word in inside:
+            month = MONTHS.get(re.sub(r'[^a-z]', '', word[4].lower()))
+            if month and abs(word[1] - date_top) <= 0.7 * band_height:
+                following = [d for d in date_row if d[0] > word[0]]
+                if following:
+                    labels[id(min(following, key=lambda d: d[0]))] = month
+        for word in date_row:
+            column = column_of((word[0] + word[2]) / 2)
+            if (number, column) in cells:
+                continue
+            cells[(number, column)] = len(sequence)
+            sequence.append((number, column, int(word[4]), labels.get(id(word)), word))
+        region_content[number] = [w for w in inside if w[1] >= date_bottom - 1
+                                  and not (w[1] <= date_top + 0.7 * band_height)]
+
+    if len(sequence) < 7:
+        return None
+
+    segment, previous, segments = 0, None, []
+    for _, _, day, label, _ in sequence:
+        if previous is not None and (day < previous or label):
+            segment += 1
+        segments.append(segment)
+        previous = day
+    anchor = next(((segments[i], item[3]) for i, item in enumerate(sequence) if item[3]), None)
+    if anchor is None:
+        return None
+
+    def resolve(year, position):
+        offset = (anchor[1] - 1) + (segments[position] - anchor[0])
+        try:
+            return date(year + offset // 12, offset % 12 + 1, sequence[position][2])
+        except ValueError:
+            return None
+
+    chosen = None
+    for year in sorted(range(today.year - 2, today.year + 3), key=lambda y: (abs(y - today.year), -y)):
+        resolved = [resolve(year, i) for i in range(len(sequence))]
+        if all(d is not None and (d.weekday() + 1) % 7 == sequence[i][1] for i, d in enumerate(resolved)):
+            chosen = resolved
+            break
+    if chosen is None:
+        return None
+    day_of = {(item[0], item[1]): chosen[i] for i, item in enumerate(sequence)}
+
+    def day_text(day):
+        return f'{calendar.month_name[day.month]} {day.day}, {day.year}'
+
+    found = []
+    for number, content in region_content.items():
+        heights = sorted(w[3] - w[1] for w in content) or [10.0]
+        tolerance = max(4.0, 0.5 * heights[len(heights) // 2])
+        by_column = {}
+        for word in content:
+            column = column_of((word[0] + word[2]) / 2)
+            if (number, column) in day_of:
+                by_column.setdefault(column, []).append(word)
+        for column, column_words in by_column.items():
+            day = day_of[(number, column)]
+            notes = []
+
+            def flush_notes():
+                if notes:
+                    found.append((day, 2, event_line(' '.join(notes), day_text(day), 'All day',
+                                                    description=REVIEW_PHOTO)))
+                    notes.clear()
+
+            median_height = heights[len(heights) // 2]
+            previous_top = None
+            for line in group_words_into_lines(column_words, tolerance=tolerance):
+                if previous_top is not None and line['top'] - previous_top > 2.2 * median_height:
+                    flush_notes()
+                previous_top = line['top']
+                text = re.sub(r'\s+', ' ', line['text']).strip()
+                shift = SHIFT_TEXT.match(text)
+                start = clock_text(shift.group('start')) if shift else None
+                end = clock_text(shift.group('end')) if shift else None
+                if shift and start and end:
+                    flush_notes()
+                    name = shift.group('name').strip(' -.')
+                    rest = shift.group('rest').strip()
+                    if shift.group('flag'):
+                        description = REVIEW_FLAGGED
+                    else:
+                        description = f'{name}: {start}-{end}' + (f' {rest}' if rest else '')
+                    found.append((day, 1, event_line(f'Pharmacy Shift \u2013 {name}', day_text(day), start, end,
+                                                    description=description)))
+                else:
+                    cleaned = re.sub(r"[^\w\s&'\-.()*/,:]", '', text).strip()
+                    if len(re.findall(r'[A-Za-z]', cleaned)) >= 3:
+                        notes.append(cleaned)
+            flush_notes()
+
+    if not found:
+        return None
+    found.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in found]
+
+
 def read_docx(path: Path) -> list[str]:
     document = Document(path)
     chunks = []
@@ -473,6 +662,34 @@ def normalize_photo_cards(text):
                      for index, line in enumerate(lines) if index in records or index not in used)
 
 
+def ocr_schedule_grid(gray, language):
+    """Try to read a photographed spreadsheet schedule from OCR word positions."""
+    black_on_white = gray.point(lambda value: 255 if value > 120 else 0)
+    best = None
+    for picture in (black_on_white, gray):
+        for mode in (11, 6):
+            try:
+                data = pytesseract.image_to_data(picture, lang=language, config=f'--psm {mode}',
+                                                 output_type=pytesseract.Output.DICT, timeout=90)
+            except Exception:
+                continue
+            words = []
+            for index, text in enumerate(data['text']):
+                try:
+                    confident = float(data['conf'][index]) >= 0
+                except (TypeError, ValueError):
+                    confident = False
+                if confident and str(text).strip():
+                    left, top = data['left'][index], data['top'][index]
+                    words.append((left, top, left + data['width'][index], top + data['height'][index], str(text)))
+            lines = parse_schedule_grid(words)
+            if lines and (best is None or len(lines) > len(best)):
+                best = lines
+            if best and len(best) >= 10:
+                return best
+    return best
+
+
 def ocr_image(image, language):
     gray = ImageOps.autocontrast(ImageOps.grayscale(ImageOps.exif_transpose(image)))
     factor = min(3.0, max(1.0, 3600 / max(gray.size)))
@@ -485,6 +702,12 @@ def ocr_image(image, language):
         except pytesseract.TesseractNotFoundError as error:
             raise ValueError('Tesseract OCR was not found. Keep the complete application folder together.') from error
         variants.append(text)
+
+    # A spreadsheet-style schedule has repeated weekday header bands. Read it by position.
+    if any(sum(name in text.lower() for name in WEEKDAY_NAMES) >= 4 for text in variants):
+        grid_lines = ocr_schedule_grid(gray, language)
+        if grid_lines:
+            return '\n'.join(grid_lines)
 
     def score(text):
         normalized = normalize_photo_cards(text)
