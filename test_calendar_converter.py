@@ -111,15 +111,66 @@ Child 2 routine dental cleaning
         self.assertEqual(len(groups), 1)
         self.assertEqual(len(groups[0].duplicates), 1)
 
-    def test_word_document_reading(self):
+    def test_word_document_extracts_complete_events_across_paragraphs(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "calendar.docx"
             document = Document()
-            document.add_paragraph("Soccer Practice September 10, 2026 4:00 PM")
+            document.add_paragraph("Family Weekly Agenda")
+            document.add_paragraph("December 14-20, 2026")
+            document.add_paragraph("Test calendar for Family Calendar Converter")
+            document.add_paragraph("Weekly Schedule")
+
+            entries = [
+                ("Soccer Practice", "Monday, December 14, 2026", "6:00 PM to 7:30 PM",
+                 "North London Community Centre", "Weekly soccer practice for Child 1"),
+                ("School PA Day", "Tuesday, December 15, 2026", "All day",
+                 "School", "No school for students; professional activity day for staff"),
+                ("Library Visit", "Tuesday, December 15, 2026", "3:30 PM to 4:30 PM",
+                 "Central Library", "Return books and borrow new ones"),
+                ("Dentist Appointment", "Wednesday, December 16, 2026", "10:30 AM to 11:15 AM",
+                 "Bright Smiles Dental, 123 Main Street", "Child 2 routine dental cleaning"),
+                ("Family Dinner", "Wednesday, December 16, 2026", "6:30 PM to 8:00 PM",
+                 "Home", "Family dinner and weekly planning"),
+                ("Piano Lesson", "Thursday, December 17, 2026", "4:00 PM to 4:45 PM",
+                 "Home", "Weekly piano lesson"),
+                ("Hockey Game", "Friday, December 18, 2026", "7:00 PM to 8:30 PM",
+                 "City Sports Arena", "Child 1 hockey game"),
+                ("Winter Break Begins", "Saturday, December 19, 2026", "All day",
+                 "School", "School closed for winter break"),
+                ("Grocery Shopping", "Saturday, December 19, 2026", "11:00 AM to 12:30 PM",
+                 "Costco", "Weekly grocery shopping"),
+                ("Birthday Party", "Sunday, December 20, 2026", "2:00 PM to 4:30 PM",
+                 "Community Hall", "Family birthday celebration"),
+            ]
+
+            for title, event_date, event_time, location, description in entries:
+                document.add_paragraph(title)
+                document.add_paragraph(f"Date: {event_date}")
+                document.add_paragraph(f"Time: {event_time}")
+                document.add_paragraph(f"Location: {location}")
+                document.add_paragraph(f"Description: {description}")
+
+            document.add_paragraph("Notes")
+            document.add_paragraph("This document is intended for testing Family Calendar Converter.")
             document.save(path)
 
             result = read_document(path)
-            self.assertTrue(any("Soccer Practice" in page for page in result.pages))
+            self.assertEqual(len(result.pages), 1)
+            events = extract_events(result.pages, str(path))
+
+            self.assertEqual(len(events), 10)
+            self.assertEqual(events[0].title, "Soccer Practice")
+            self.assertEqual(events[0].start_date, date(2026, 12, 14))
+            self.assertEqual(events[0].start_time, time(18, 0))
+            self.assertEqual(events[0].end_time, time(19, 30))
+            self.assertEqual(events[0].location, "North London Community Centre")
+            self.assertEqual(events[0].description, "Weekly soccer practice for Child 1")
+            self.assertTrue(events[1].all_day)
+            self.assertEqual(events[2].title, "Library Visit")
+            self.assertEqual(events[2].start_time, time(15, 30))
+            self.assertEqual(events[3].location, "Bright Smiles Dental, 123 Main Street")
+            self.assertEqual(events[9].title, "Birthday Party")
+            self.assertEqual(events[9].start_time, time(14, 0))
 
     def test_excel_document_reading(self):
         with tempfile.TemporaryDirectory() as folder:
