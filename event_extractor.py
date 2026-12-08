@@ -52,7 +52,7 @@ def extract_events(
         pending_title = ""
         last_event: ExtractedEvent | None = None
 
-        for line in lines:
+        for position, line in enumerate(lines):
             lowered = line.lower().strip()
             if lowered.startswith("sheet:") or is_calendar_range_heading(line):
                 continue
@@ -161,6 +161,20 @@ def extract_events(
                 events.append(event)
                 last_event = event
                 pending_title = ""
+                continue
+
+            # A title line directly followed by a dated line starts a new event;
+            # it must not be absorbed as a detail of the previous event.
+            next_line = lines[position + 1] if position + 1 < len(lines) else ""
+            if (
+                last_event is not None
+                and "|" not in line
+                and parse_time_range(line)[0] is None
+                and looks_like_title(line)
+                and parse_date(next_line, preferred_date_format).value
+            ):
+                pending_title = clean_title(line)
+                last_event = None
                 continue
 
             # Unlabelled PDF detail line, usually "6:00 PM - 7:30 PM | Venue".
@@ -309,6 +323,6 @@ def contains_all_day_keyword(text: str) -> bool:
         keyword in lowered
         for keyword in (
             "holiday", "closure", "closed", "pa day", "p.a. day",
-            "pd day", "no school", "all day", "winter break",
+            "pd day", "no school", "all day", "allday", "all-day", "winter break",
         )
     )
