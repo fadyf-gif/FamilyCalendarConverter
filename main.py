@@ -23,3 +23,7 @@ def QIcon_from_app():
     from app.resources import get_resource_path
 
     return QIcon(str(get_resource_path("app.ico")))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
