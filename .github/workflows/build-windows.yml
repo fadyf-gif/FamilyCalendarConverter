@@ -194,14 +194,27 @@ jobs:
           Write-Host "Windows application build output verified."
         shell: pwsh
 
-      - name: Create downloadable ZIP
+      - name: Smoke-test the packaged Windows application
         run: |
-          Compress-Archive -Path "dist\FamilyCalendarConverter\*" -DestinationPath "FamilyCalendarConverter-Windows.zip" -Force
+          $exe = (Resolve-Path "dist\FamilyCalendarConverter\FamilyCalendarConverter.exe").Path
+          $workingDirectory = (Resolve-Path "dist\FamilyCalendarConverter").Path
+          $process = Start-Process -FilePath $exe -WorkingDirectory $workingDirectory -PassThru
+          Start-Sleep -Seconds 10
+          $process.Refresh()
 
-      - name: Upload Windows application
+          if ($process.HasExited) {
+            Write-Error "The packaged application exited during startup with code $($process.ExitCode)."
+            exit 1
+          }
+
+          Stop-Process -Id $process.Id -Force
+          Write-Host "Application remained running for 10 seconds; startup smoke test passed."
+        shell: pwsh
+
+      - name: Upload Windows application folder
         uses: actions/upload-artifact@v4
         with:
           name: FamilyCalendarConverter-Windows
-          path: FamilyCalendarConverter-Windows.zip
+          path: dist/FamilyCalendarConverter/
           if-no-files-found: error
           retention-days: 30
