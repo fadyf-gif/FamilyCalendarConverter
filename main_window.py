@@ -81,6 +81,7 @@ class MainWindow(QMainWindow):
         self.settings = AppSettings()
         self.events: list[ExtractedEvent] = []
         self.worker: Optional[ExtractionWorker] = None
+        self.undo_snapshot: list[ExtractedEvent] = []
 
         self.setWindowTitle("Family Calendar Converter")
         self.setWindowIcon(QIcon(str(get_resource_path("app.ico"))))
@@ -359,12 +360,25 @@ class MainWindow(QMainWindow):
 
         add_event = QPushButton("Add event")
         delete_event = QPushButton("Delete selected")
+        keep_shown = QPushButton("Keep only shown")
+        delete_shown = QPushButton("Delete all shown")
+        undo_delete = QPushButton("Undo last delete")
         approve_all = QPushButton("Approve all")
         unapprove_all = QPushButton("Unapprove all")
         find_duplicates = QPushButton("Check duplicates")
 
+        keep_shown.setToolTip(
+            "Type a name in Search first, then delete every event that is NOT shown."
+        )
+        delete_shown.setToolTip(
+            "Delete every event currently shown by the Search, Category and Review filters."
+        )
+
         add_event.clicked.connect(self.add_manual_event)
         delete_event.clicked.connect(self.delete_selected_events)
+        keep_shown.clicked.connect(self.keep_only_shown_events)
+        delete_shown.clicked.connect(self.delete_shown_events)
+        undo_delete.clicked.connect(self.undo_last_delete)
         approve_all.clicked.connect(lambda: self.set_all_approved(True))
         unapprove_all.clicked.connect(lambda: self.set_all_approved(False))
         find_duplicates.clicked.connect(self.review_duplicates)
@@ -372,6 +386,9 @@ class MainWindow(QMainWindow):
         for button in (
             add_event,
             delete_event,
+            keep_shown,
+            delete_shown,
+            undo_delete,
             approve_all,
             unapprove_all,
             find_duplicates,
@@ -542,26 +559,39 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Extraction failed.")
         QMessageBox.critical(self, "Extraction failed", message)
 
+    def event_matches_filters(self, event: ExtractedEvent) -> bool:
+        search = self.search_box.text().strip().lower()
+        category = self.category_filter.currentData()
+        review_only = self.review_filter.isChecked()
+
+        searchable = " ".join(
+            [event.title, event.location, event.description]
+        ).lower()
+
+        if search and search not in searchable:
+            return False
+
+        if category and event.category.value != category:
+            return False
+
+        if review_only and not event.needs_review:
+            return False
+
+        return True
+
+    def has_active_filter(self) -> bool:
+        return bool(
+            self.search_box.text().strip()
+            or self.category_filter.currentData()
+            or self.review_filter.isChecked()
+        )
+
     def refresh_event_table(self) -> None:
         self.event_table.blockSignals(True)
         self.event_table.setRowCount(0)
 
-        search = self.search_box.text().lower()
-        category = self.category_filter.currentData()
-        review_only = self.review_filter.isChecked()
-
         for event in self.events:
-            searchable = " ".join(
-                [event.title, event.location, event.description]
-            ).lower()
-
-            if search and search not in searchable:
-                continue
-
-            if category and event.category.value != category:
-                continue
-
-            if review_only and not event.needs_review:
+            if not self.event_matches_filters(event):
                 continue
 
             row = self.event_table.rowCount()
@@ -665,6 +695,108 @@ class MainWindow(QMainWindow):
             event for event in self.events if event.id not in selected_ids
         ]
         self.refresh_event_table()
+
+    def keep_only_shown_events(self) -> None:
+        if not self.has_active_filter():
+            QMessageBox.information(
+                self,
+                "Set a filter first",
+                "Type a name in Search (or choose a category) so the list shows "
+                "only the events you want to keep, then press this button.",
+            )
+            return
+
+        keep = [event for event in self.events if self.event_matches_filters(event)]
+        remove = [event for event in self.events if not self.event_matches_filters(event)]
+
+        if not keep:
+            QMessageBox.warning(
+                self,
+                "Nothing to keep",
+                "No events match the current filter, so nothing was deleted.",
+            )
+            return
+
+        if not remove:
+            QMessageBox.information(
+                self,
+                "Nothing to delete",
+                "Every event already matches the current filter.",
+            )
+            return
+
+        answer = QMessageBox.question(
+            self,
+            "Keep only shown events",
+            f"Keep the {len(keep)} event(s) shown and delete the other "
+            f"{len(remove)} event(s)?\n\nYou can undo this with 'Undo last delete'.",
+        )
+
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        self.undo_snapshot = list(self.events)
+        self.events = keep
+        self.refresh_event_table()
+        self.statusBar().showMessage(
+            f"Kept {len(keep)} event(s) and deleted {len(remove)}."
+        )
+
+    def delete_shown_events(self) -> None:
+        if not self.has_active_filter():
+            QMessageBox.information(
+                self,
+                "Set a filter first",
+                "Type a name in Search (or choose a category) so the list shows "
+                "only the events you want to delete. To delete a few rows, "
+                "select them and use 'Delete selected'.",
+            )
+            return
+
+        remove = [event for event in self.events if self.event_matches_filters(event)]
+
+        if not remove:
+            QMessageBox.information(
+                self,
+                "Nothing to delete",
+                "No events match the current filter.",
+            )
+            return
+
+        answer = QMessageBox.question(
+            self,
+            "Delete all shown events",
+            f"Delete the {len(remove)} event(s) currently shown?\n\n"
+            "You can undo this with 'Undo last delete'.",
+        )
+
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        remove_ids = {event.id for event in remove}
+        self.undo_snapshot = list(self.events)
+        self.events = [event for event in self.events if event.id not in remove_ids]
+        self.refresh_event_table()
+        self.statusBar().showMessage(f"Deleted {len(remove)} event(s).")
+
+    def undo_last_delete(self) -> None:
+        if not self.undo_snapshot:
+            QMessageBox.information(
+                self,
+                "Nothing to undo",
+                "There is no batch delete to undo.",
+            )
+            return
+
+        current_ids = {event.id for event in self.events}
+        snapshot_ids = {event.id for event in self.undo_snapshot}
+        added_since = [event for event in self.events if event.id not in snapshot_ids]
+        restored = len(snapshot_ids - current_ids)
+
+        self.events = list(self.undo_snapshot) + added_since
+        self.undo_snapshot = []
+        self.refresh_event_table()
+        self.statusBar().showMessage(f"Restored {restored} event(s).")
 
     def set_all_approved(self, approved: bool) -> None:
         for event in self.events:

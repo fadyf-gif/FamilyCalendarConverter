@@ -30,6 +30,10 @@ SHIFT_LINE = re.compile(
     re.IGNORECASE,
 )
 
+EVENT_COLUMNS = ('event', 'title', 'activity', 'event name')
+DETAIL_COLUMNS = {'time', 'start time', 'end time', 'location', 'venue', 'description'}
+ROLE_SKIP_COLUMNS = {'date', 'start date', 'day', 'weekday'}
+
 
 class DocumentReadResult:
     def __init__(self, pages: list[str], used_ocr: bool = False) -> None:
@@ -92,32 +96,44 @@ def header(value):
 def structured_rows(rows, allow_grid=False):
     columns = None
     grid_titles = []
+    role_titles = []
+    roster = False
     for row in rows:
         names = [header(cell) for cell in row]
         if 'date' in names or 'start date' in names:
-            if any(name in names for name in ('event', 'title', 'activity', 'event name')):
-                columns = names
+            if any(name in names for name in EVENT_COLUMNS):
+                columns, roster, grid_titles = names, False, []
                 continue
-            if allow_grid and names[0] == 'date' and len(names) > 1 and not any(
-                name in {'time', 'start time', 'end time', 'location', 'description'} for name in names[1:]
-            ):
-                columns = names
-                grid_titles = row[:]
+            if not any(name in DETAIL_COLUMNS for name in names):
+                columns, roster, role_titles = names, True, row[:]
+                grid_titles = row[:] if allow_grid and names[0] == 'date' and len(names) > 1 else []
                 continue
         if columns is not None:
             cells = dict(zip(columns, row))
             day = cells.get('date', cells.get('start date', ''))
-            title = next((cells.get(key, '') for key in ('event', 'title', 'activity', 'event name') if cells.get(key)), '')
+            title = next((cells.get(key, '') for key in EVENT_COLUMNS if cells.get(key)), '')
             if title and day:
                 yield event_line(title, day, cells.get('start time', cells.get('time', '')),
                                  cells.get('end time', ''), cells.get('location', cells.get('venue', '')),
                                  cells.get('description', ''))
                 continue
-            if day and allow_grid and grid_titles:
+            if day and grid_titles:
                 slots = [(name, value) for name, value in zip(grid_titles[1:], row[1:]) if name and value]
                 if slots and all(parse_time_range(value)[0] is not None or header(value) == 'all day' for _, value in slots):
                     for name, value in slots:
                         yield event_line(name, day, value)
+                    continue
+            if day and roster:
+                # Roster tables: Day | Date | Holiday | On-Call | ... one all-day entry per filled column.
+                day_text = re.sub(r'\s+\d{1,2}:\d{2}(?::\d{2})?$', '', day)
+                if parse_date(day_text).value:
+                    for index, (name, value) in enumerate(zip(columns, row)):
+                        if name in ROLE_SKIP_COLUMNS or not value:
+                            continue
+                        if 'holiday' in name:
+                            yield event_line(value, day_text, 'All day', description='Holiday')
+                        else:
+                            yield event_line(f'{role_titles[index]} \u2013 {value}', day_text, 'All day')
                     continue
         if any(row):
             yield ' | '.join(row)
