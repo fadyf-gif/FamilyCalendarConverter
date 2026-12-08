@@ -317,6 +317,26 @@ jobs:
             throw "Bundled tesseract.exe does not start in the MSIX copy (exit code $($check.ExitCode))."
           }
 
+          # Chocolatey's Tesseract installation includes many developer/training utilities.
+          # The application invokes only tesseract.exe; the other command-line tools are
+          # not runtime dependencies and unnecessarily enlarge the package payload.
+          $ocrDirectory = Join-Path $packageRoot "_internal\ocr"
+          $extraOcrExecutables = Get-ChildItem -LiteralPath $ocrDirectory -File -Filter "*.exe" |
+            Where-Object { $_.Name -ine "tesseract.exe" }
+          foreach ($tool in $extraOcrExecutables) {
+            Write-Host "Removing unused Tesseract utility: $($tool.Name)"
+            Remove-Item -LiteralPath $tool.FullName -Force
+          }
+
+          # Recheck the only OCR executable that ships in the package.
+          if (-not (Test-Path -LiteralPath $tesseract)) {
+            throw "The required Tesseract runtime executable was removed unexpectedly."
+          }
+          $check = Start-Process -FilePath $tesseract -ArgumentList "--version" -Wait -PassThru -NoNewWindow
+          if ($check.ExitCode -ne 0) {
+            throw "Tesseract stopped working after removing unused utilities."
+          }
+
           $appExe = Join-Path $packageRoot "FamilyCalendarConverter.exe"
           $app = Start-Process -FilePath $appExe -WorkingDirectory $packageRoot -PassThru
           Start-Sleep -Seconds 10
