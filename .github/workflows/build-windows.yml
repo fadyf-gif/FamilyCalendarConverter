@@ -369,6 +369,7 @@ jobs:
                   $segment -match '^\.' -or
                   $segment -match '^[ ]|[. ]$' -or
                   $baseName -match $reservedPattern) {
+                $bad = $true
                 break
               }
             }
