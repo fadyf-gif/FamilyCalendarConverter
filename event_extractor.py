@@ -125,6 +125,10 @@ def extract_events(
                 last_event.raw_text = " | ".join(
                     part for part in (last_event.raw_text, line) if part
                 )
+                if label == "description":
+                    # In paragraph-oriented Word agendas, Description is the final
+                    # field for this event; the next standalone paragraph is a new title.
+                    last_event = None
                 continue
 
             # Spreadsheet rows: Event | Date | Start | End | Location | Description.
