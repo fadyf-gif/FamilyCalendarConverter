@@ -520,13 +520,20 @@ def parse_schedule_grid(words, today=None, report=None):
         return fail('weekday columns could not be measured from repeated headers')
 
     band_words = {id(word) for band in bands for word, _ in band}
-    
+
+    regions = []
+    for number, band in enumerate(bands):
+        band_top = min(w[1] for w, _ in band)
+        band_bottom = max(w[3] for w, _ in band)
+        limit = bands[number + 1][0][0][1] if number + 1 < len(bands) else max(w[3] for w in words) + 1
+        regions.append((band_bottom, limit, band_bottom - band_top))
+
     sequence = []
     cells = {}
     region_content = {}
     for number, (top, limit, band_height) in enumerate(regions):
         inside = [w for w in words if top - 2 <= w[1] < limit - 2 and id(w) not in band_words
-                  and band_columns[number]((w[0] + w[2]) / 2) is not None]
+                  and number in band_columns and band_columns[number]((w[0] + w[2]) / 2) is not None]
         numbers = [w for w in inside if w[4].isdigit() and 1 <= int(w[4]) <= 31 and w[1] - top < 2.5 * band_height]
         if len(numbers) < 4:
             continue
