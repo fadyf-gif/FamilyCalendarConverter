@@ -538,13 +538,15 @@ def parse_schedule_grid(words, today=None, report=None):
         if len(numbers) < 4:
             continue
         date_top = min(w[1] for w in numbers)
-        date_row = [w for w in numbers if abs(w[1] - date_top) <= 0.7 * band_height]
+        number_height = statistics.median(w[3] - w[1] for w in numbers)
+        date_tolerance = max(0.7 * band_height, 1.25 * number_height)
+        date_row = [w for w in numbers if abs(w[1] - date_top) <= date_tolerance]
         date_row.sort(key=lambda w: w[0])
         date_bottom = max(w[3] for w in date_row)
         labels = {}
         for word in inside:
             month = MONTHS.get(re.sub(r'[^a-z]', '', word[4].lower()))
-            if month and abs(word[1] - date_top) <= 0.7 * band_height:
+            if month and abs(word[1] - date_top) <= date_tolerance:
                 following = [d for d in date_row if d[0] > word[0]]
                 if following:
                     labels[id(min(following, key=lambda d: d[0]))] = month
@@ -557,7 +559,7 @@ def parse_schedule_grid(words, today=None, report=None):
         region_content[number] = [w for w in inside if w[1] >= date_bottom - 1
                                   and not (w[1] <= date_top + 0.7 * band_height)]
 
-    if len(sequence) < 7:
+    if len(sequence) < 5:
         return fail(f'found {len(bands)} weekday band(s) but only {len(sequence)} day number(s) under them')
 
     segment, previous, segments = 0, None, []
