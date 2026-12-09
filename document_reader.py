@@ -642,21 +642,6 @@ def parse_schedule_grid(words, today=None, report=None):
                     if len(re.findall(r'[A-Za-z]', cleaned)) >= 3:
                         notes.append(cleaned)
             flush_notes()
-                    name = shift.group('name').strip(' -.')
-                    rest = shift.group('rest').strip()
-                    if inferred:
-                        description = REVIEW_INFERRED
-                    elif shift.group('flag'):
-                        description = REVIEW_FLAGGED
-                    else:
-                        description = f'{name}: {start}-{end}' + (f' {rest}' if rest else '')
-                    found.append((day, 1, event_line(f'Pharmacy Shift \u2013 {name}', day_text(day), start, end,
-                                                    description=description)))
-                else:
-                    cleaned = re.sub(r"[^\w\s&'\-.()*/,:]", '', text).strip()
-                    if len(re.findall(r'[A-Za-z]', cleaned)) >= 3:
-                        notes.append(cleaned)
-            flush_notes()
 
     if not found:
         return fail(f'{len(sequence)} dates found, but no shift or note text under them')
