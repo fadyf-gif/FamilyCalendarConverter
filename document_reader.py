@@ -1008,7 +1008,7 @@ def parse_horizontal_weekly_agenda(words, picture, today=None):
     today = today or date.today()
     words = [(float(w[0]), float(w[1]), float(w[2]), float(w[3]), str(w[4]).strip())
              for w in words if str(w[4]).strip()]
-    if len(words) < 25:
+    if len(words) < 12:
         return None
 
     weekday_abbr = {
