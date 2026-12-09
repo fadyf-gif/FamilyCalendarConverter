@@ -978,6 +978,180 @@ def ocr_word_boxes(picture, language, mode):
     return words
 
 
+
+def parse_horizontal_weekly_agenda(words, picture, today=None):
+    """Read a seven-column weekly agenda with days across the top and hours down
+    the left. Colored appointment cards provide vertical boundaries; OCR supplies
+    the card text. Returns event lines or None when the layout cannot be resolved."""
+    today = today or date.today()
+    words = [(float(w[0]), float(w[1]), float(w[2]), float(w[3]), str(w[4]).strip())
+             for w in words if str(w[4]).strip()]
+    if len(words) < 25:
+        return None
+
+    weekday_abbr = {
+        'mon': 0, 'monday': 0, 'tue': 1, 'tues': 1, 'tuesday': 1,
+        'wed': 2, 'wednesday': 2, 'thu': 3, 'thur': 3, 'thurs': 3,
+        'thursday': 3, 'fri': 4, 'friday': 4, 'sat': 5, 'saturday': 5,
+        'sun': 6, 'sunday': 6,
+    }
+    header_words = []
+    for word in words:
+        if word[1] > picture.height * 0.24:
+            continue
+        token = re.sub(r'[^a-z]', '', word[4].lower())
+        if token in weekday_abbr:
+            header_words.append((word, weekday_abbr[token]))
+    by_day = {}
+    for word, index in header_words:
+        by_day.setdefault(index, []).append(word)
+    if len(by_day) < 5:
+        return None
+
+    centers = {}
+    for index, items in by_day.items():
+        centers[index] = statistics.median((w[0] + w[2]) / 2 for w in items)
+    ordered = sorted(centers.items(), key=lambda item: item[1])
+    if len(ordered) < 5:
+        return None
+    x_centers = [x for _, x in ordered]
+    gaps = [b - a for a, b in zip(x_centers, x_centers[1:])]
+    pitch = statistics.median(gaps)
+    if pitch <= 20:
+        return None
+    boundaries = [x_centers[0] - pitch / 2]
+    boundaries.extend((a + b) / 2 for a, b in zip(x_centers, x_centers[1:]))
+    boundaries.append(x_centers[-1] + pitch / 2)
+
+    full_text = ' '.join(w[4] for w in sorted(words, key=lambda w: (round(w[1] / 12), w[0])))
+    range_match = AGENDA_RANGE.search(full_text)
+    if range_match:
+        month = MONTHS.get(range_match.group(1).lower())
+        year = int(range_match.group(5))
+        first_day = date(year, month, int(range_match.group(2))) if month else None
+    else:
+        first_day = None
+    if first_day is None:
+        # Fall back to the month/day printed beside the first weekday header.
+        first_header = min((w for w, _ in header_words), key=lambda w: w[0])
+        nearby = [w for w in words if abs(w[1] - first_header[1]) < max(18, first_header[3] - first_header[1])
+                  and w[0] > first_header[2] and w[0] - first_header[2] < pitch * 0.7]
+        month_word = next((w for w in nearby if MONTHS.get(w[4].lower().rstrip('.,'))), None)
+        day_word = next((w for w in nearby if w[4].isdigit() and 1 <= int(w[4]) <= 31), None)
+        if month_word and day_word:
+            first_day = date(today.year, MONTHS[month_word[4].lower().rstrip('.,')], int(day_word[4]))
+    if first_day is None:
+        return None
+
+    # The day headings should form one consecutive week, left to right.
+    ordered_days = [index for index, _ in ordered]
+    if any((first_day.weekday() + i) % 7 != index for i, index in enumerate(ordered_days)):
+        return None
+
+    # Read the hourly labels in the narrow column to the left of the first day.
+    axis_right = boundaries[0]
+    axis_words = [w for w in words if w[2] < axis_right and w[1] > picture.height * 0.12
+                  and w[1] < picture.height * 0.85]
+    axis_lines = group_words_into_lines(axis_words, tolerance=12)
+    hour_points = []
+    for line in axis_lines:
+        match = re.search(r'\b(1[0-2]|[1-9])\s*[:.]?\s*([AaPp])\s*[Mm]?\b', line['text'])
+        if not match:
+            continue
+        hour = int(match.group(1)) % 12 + (12 if match.group(2).lower() == 'p' else 0)
+        hour_points.append((line['top'] + 8, hour * 60))
+    hour_points.sort()
+    if len(hour_points) < 3:
+        return None
+
+    def minutes_at(y):
+        if y <= hour_points[0][0]:
+            a, b = hour_points[0], hour_points[1]
+        elif y >= hour_points[-1][0]:
+            a, b = hour_points[-2], hour_points[-1]
+        else:
+            for a, b in zip(hour_points, hour_points[1:]):
+                if a[0] <= y <= b[0]:
+                    break
+        if b[0] == a[0]:
+            return None
+        return round(a[1] + (y - a[0]) * (b[1] - a[1]) / (b[0] - a[0]))
+
+    # Find pastel appointment-card bands. Text and grid lines are excluded by
+    # requiring a substantial run of bright, chromatic pixels across a column.
+    rgb = picture.convert('RGB')
+    pixels = rgb.load()
+    card_regions = []
+    for col in range(len(ordered)):
+        left = max(0, int(boundaries[col] + 2))
+        right = min(rgb.width, int(boundaries[col + 1] - 2))
+        if right - left < 30:
+            continue
+        row_hits = []
+        for y in range(int(picture.height * 0.18), int(picture.height * 0.78)):
+            hits = 0
+            for x in range(left, right, 3):
+                r, g, b = pixels[x, y]
+                if min(r, g, b) > 150 and max(r, g, b) - min(r, g, b) > 16:
+                    hits += 1
+            if hits >= max(5, int((right - left) / 3 * 0.30)):
+                row_hits.append(y)
+        runs = []
+        for y in row_hits:
+            if runs and y - runs[-1][-1] <= 3:
+                runs[-1].append(y)
+            else:
+                runs.append([y])
+        for run in runs:
+            top, bottom = run[0], run[-1]
+            if bottom - top >= 14:
+                card_regions.append((col, top, bottom))
+
+    if not card_regions:
+        return None
+
+    found = []
+    for col, top, bottom in card_regions:
+        x_left, x_right = boundaries[col], boundaries[col + 1]
+        card_words = [w for w in words if x_left <= (w[0] + w[2]) / 2 < x_right
+                      and top - 2 <= (w[1] + w[3]) / 2 <= bottom + 2
+                      and re.search(r'[A-Za-z]', w[4])]
+        if not card_words:
+            continue
+        lines = group_words_into_lines(card_words, tolerance=12)
+        texts = [re.sub(r'\s+', ' ', line['text']).strip() for line in lines]
+        texts = [t for t in texts if len(re.findall(r'[A-Za-z]', t)) >= 2]
+        if not texts:
+            continue
+        location = ''
+        if len(texts) > 1 and texts[-1].startswith('(') and texts[-1].endswith(')'):
+            location = texts.pop()[1:-1].strip()
+        title = ' '.join(texts)
+        title = re.sub(r'^[^A-Za-z]+', '', title).strip()
+        if len(re.findall(r'[A-Za-z]', title)) < 3:
+            continue
+
+        # Card edges sit just inside the corresponding hour grid lines. A small
+        # inset aligns the inferred time with the grid rather than the text baseline.
+        start_minutes = minutes_at(top + 10)
+        end_minutes = minutes_at(bottom + 10)
+        if start_minutes is None or end_minutes is None:
+            continue
+        start_minutes = max(0, min(1439, round(start_minutes / 5) * 5))
+        end_minutes = max(0, min(1440, round(end_minutes / 5) * 5))
+        if end_minutes <= start_minutes:
+            continue
+        start = f'{(start_minutes // 60) % 12 or 12}:{start_minutes % 60:02d} {"AM" if start_minutes < 720 else "PM"}'
+        end = f'{(end_minutes // 60) % 12 or 12}:{end_minutes % 60:02d} {"AM" if end_minutes < 720 else "PM"}'
+        day = first_day + timedelta(days=ordered_days[col] - first_day.weekday())
+        day_text = f'{calendar.month_name[day.month]} {day.day}, {day.year}'
+        found.append((day, top, event_line(title, day_text, start, end, location=location,
+                                           description='REVIEW: Date and time inferred from the visual weekly grid; verify against the original.')))
+    if not found:
+        return None
+    found.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in found]
+
 def ocr_agenda_rows(gray, language):
     """Try to read a weekly family agenda picture from OCR word positions."""
     started = time.monotonic()
@@ -1061,11 +1235,28 @@ def ocr_image(image, language):
             raise ValueError('Tesseract OCR was not found. Keep the complete application folder together.') from error
         variants.append(text)
 
-    # A schedule grid has weekday headers, or many shift lines such as "8A-4P: Chris".
-    if any(looks_like_week_grid(text) or len(SHORT_SHIFT_HINT.findall(text)) >= 6 for text in variants):
+    # Portrait rota screenshots often have small OCR text and repeated weekday bands.
+    # Force the positional schedule reader for portrait images instead of relying only
+    # on a successful first-pass text classification.
+    if (gray.width / max(1, gray.height) < 0.80
+            or any(looks_like_week_grid(text) or len(SHORT_SHIFT_HINT.findall(text)) >= 6 for text in variants)):
         grid_lines = ocr_schedule_grid(gray, language)
         if grid_lines:
             return '\n'.join(grid_lines)
+
+    # A horizontal weekly planner uses seven day columns and a vertical hourly axis.
+    # Preserve color card geometry while running OCR at the same scaled dimensions.
+    if gray.width / max(1, gray.height) > 1.10:
+        try:
+            rgb = ImageOps.exif_transpose(image).convert('RGB')
+            if rgb.size != gray.size:
+                rgb = rgb.resize(gray.size, Image.Resampling.LANCZOS)
+            visual_words = ocr_word_boxes(gray, language, 11)
+            visual_lines = parse_horizontal_weekly_agenda(visual_words, rgb)
+            if visual_lines:
+                return '\n'.join(visual_lines)
+        except Exception:
+            pass
 
     # A weekly agenda picture has timed lines such as "8:30 - 17:00 Work" under day labels.
     if any(len(AGENDA_TIME.findall(text)) >= 3 for text in variants):
