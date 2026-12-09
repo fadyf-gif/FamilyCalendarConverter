@@ -214,7 +214,7 @@ BREAK_NOTE = ('REVIEW: The dates come from the calendar cells this text covers; 
               'break starts or ends on other dates.')
 
 
-def group_words_into_lines(words, tolerance=4.0, split_columns=False):
+def group_words_into_lines(words, tolerance=4.0, split_columns=False, gap_factor=1.0):
     groups = []
     for word in sorted(words, key=lambda item: (item[1], item[0])):
         for group in groups:
@@ -230,7 +230,7 @@ def group_words_into_lines(words, tolerance=4.0, split_columns=False):
         for word in group[1:]:
             previous = segments[-1][-1]
             gap = word[0] - previous[2]
-            if split_columns and gap > max(10.0, previous[3] - previous[1], word[3] - word[1]):
+            if split_columns and gap > max(10.0, gap_factor * max(previous[3] - previous[1], word[3] - word[1])):
                 segments.append([word])
             else:
                 segments[-1].append(word)
@@ -641,6 +641,123 @@ def parse_schedule_grid(words, today=None, report=None):
     return [item[2] for item in found]
 
 
+AGENDA_TIME = re.compile(r'(\d{1,2})\s*[:.;]\s*(\d{2})\s*[-\u2013\u2014~=]+\s*(\d{1,2})\s*[:.;]\s*(\d{2})')
+AGENDA_RANGE = re.compile(r'(\w+)\s+(\d{1,2})\s*[-\u2013\u2014]\s*(?:(\w+)\s+)?(\d{1,2}),?\s+(\d{4})')
+UPCOMING_LINE = re.compile(r'^([A-Za-z]{3,9})\.?\s+(\d{1,2})\s+(.+)$')
+
+
+def clock_from_parts(hours, minutes):
+    hours, minutes = int(hours), int(minutes)
+    if hours == 24:
+        hours = 0
+    if hours > 23 or minutes > 59:
+        return None
+    return f'{hours % 12 or 12}:{minutes:02d} {"AM" if hours < 12 else "PM"}'
+
+
+def parse_agenda_rows(words, today=None, report=None):
+    """Read a one-week family agenda picture: a left label for each day ("Mon / Dec 8"),
+    timed lines such as "8:30 - 17:00 Work" next to it, and an "Upcoming Events" list
+    of dated lines below. Check-list items without a time are not imported."""
+    today = today or date.today()
+
+    def fail(reason):
+        if report is not None:
+            report.append(reason)
+        return None
+
+    words = [(float(w[0]), float(w[1]), float(w[2]), float(w[3]), str(w[4]).strip()) for w in words]
+    words = [w for w in words if w[4]]
+    if not words:
+        return fail('no words')
+    width = max(w[2] for w in words)
+    full_text = ' '.join(w[4] for w in sorted(words, key=lambda item: (round(item[1] / 10), item[0])))
+
+    year = today.year
+    header_match = AGENDA_RANGE.search(full_text)
+    if header_match:
+        year = int(header_match.group(5))
+    else:
+        any_year = re.search(r'\b(20\d{2})\b', full_text)
+        if any_year:
+            year = int(any_year.group(1))
+
+    upcoming_top = None
+    for word in words:
+        if re.sub(r'[^a-z]', '', word[4].lower()) == 'upcoming' or (
+                len(word[4]) >= 7 and difflib.SequenceMatcher(None, word[4].lower(), 'upcoming').ratio() >= 0.8):
+            upcoming_top = word[1] if upcoming_top is None else min(upcoming_top, word[1])
+    limit = upcoming_top if upcoming_top is not None else max(w[3] for w in words) + 1
+
+    anchors = []
+    for word in words:
+        month = MONTHS.get(word[4].lower().rstrip('.'))
+        if not month or word[0] > 0.3 * width or word[1] >= limit:
+            continue
+        neighbours = [w for w in words if w[0] > word[0] and abs(w[1] - word[1]) <= 0.6 * (word[3] - word[1])
+                      and w[0] - word[2] < 2.5 * (word[3] - word[1]) and w[4].isdigit() and 1 <= int(w[4]) <= 31]
+        if not neighbours:
+            continue
+        number = min(neighbours, key=lambda w: w[0])
+        try:
+            anchors.append(((word[1] + word[3]) / 2, date(year, month, int(number[4]))))
+        except ValueError:
+            continue
+    anchors.sort()
+    if len(anchors) < 3:
+        return fail(f'only {len(anchors)} day label(s) such as "Dec 8" found in the left column')
+
+    boundaries = [(anchors[i][0] + anchors[i + 1][0]) / 2 for i in range(len(anchors) - 1)]
+    first_top = anchors[0][0] - (boundaries[0] - anchors[0][0])
+    boundaries = [first_top] + boundaries + [limit]
+
+    def day_for(y):
+        for index, (_, day) in enumerate(anchors):
+            if boundaries[index] <= y < boundaries[index + 1]:
+                return day
+        return None
+
+    def day_text(day):
+        return f'{calendar.month_name[day.month]} {day.day}, {day.year}'
+
+    found = []
+    for line in group_words_into_lines(words, tolerance=max(4.0, 0.5 * sorted(w[3] - w[1] for w in words)[len(words) // 2]),
+                                       split_columns=True, gap_factor=2.5):
+        center = line['top'] + 0.5 * sorted(w[3] - w[1] for w in words)[len(words) // 2]
+        if line['top'] >= limit:
+            break
+        match = AGENDA_TIME.search(line['text'])
+        if not match:
+            continue
+        day = day_for(center)
+        start, end = clock_from_parts(match.group(1), match.group(2)), clock_from_parts(match.group(3), match.group(4))
+        title = re.sub(r"[^\w\s&'\-\u2013.()/,:+]", '', line['text'][match.end():]).strip(' -\u2013.')
+        if day is None or not start or not end or len(re.findall(r'[A-Za-z]', title)) < 2:
+            continue
+        found.append((day, 1, event_line(title, day_text(day), start, end)))
+
+    if upcoming_top is not None:
+        for line in group_words_into_lines([w for w in words if w[1] > upcoming_top and w[0] < 0.36 * width],
+                                           tolerance=max(4.0, 0.5 * sorted(w[3] - w[1] for w in words)[len(words) // 2]),
+                                           split_columns=True, gap_factor=2.5):
+            match = UPCOMING_LINE.match(line['text'])
+            month = MONTHS.get(match.group(1).lower()) if match else None
+            if not match or not month:
+                continue
+            try:
+                day = date(year, month, int(match.group(2)))
+            except ValueError:
+                continue
+            title = re.sub(r"[^\w\s&'\-\u2013.()/,:+]", '', match.group(3)).strip(' -\u2013.')
+            if len(re.findall(r'[A-Za-z]', title)) >= 3:
+                found.append((day, 2, event_line(title, day_text(day), 'All day')))
+
+    if not found:
+        return fail('day labels found, but no timed lines such as "8:30 - 17:00 Work"')
+    found.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in found]
+
+
 def read_docx(path: Path) -> list[str]:
     document = Document(path)
     chunks = []
@@ -719,6 +836,53 @@ def write_ocr_debug(lines):
         pass
 
 
+def ocr_word_boxes(picture, language, mode):
+    data = pytesseract.image_to_data(picture, lang=language, config=f'--psm {mode}',
+                                     output_type=pytesseract.Output.DICT, timeout=90)
+    words = []
+    for index, text in enumerate(data['text']):
+        try:
+            confident = float(data['conf'][index]) >= 0
+        except (TypeError, ValueError):
+            confident = False
+        if confident and str(text).strip():
+            left, top = data['left'][index], data['top'][index]
+            words.append((left, top, left + data['width'][index], top + data['height'][index], str(text)))
+    return words
+
+
+def ocr_agenda_rows(gray, language):
+    """Try to read a weekly family agenda picture from OCR word positions."""
+    started = time.monotonic()
+    debug = ['Photo agenda reading log (FamilyCalendarConverter)', f'image size: {gray.size[0]}x{gray.size[1]}']
+    sample = ''
+    best = None
+    black_on_white = gray.point(lambda value: 255 if value > 140 else 0)
+    for name, picture in (('grayscale', gray), ('black-on-white', black_on_white)):
+        for mode in (11, 6):
+            if time.monotonic() - started > 240:
+                debug.append('stopped: time limit reached')
+                break
+            label = f'{name} psm {mode}'
+            try:
+                words = ocr_word_boxes(picture, language, mode)
+            except Exception as error:
+                debug.append(f'{label}: OCR failed ({error})')
+                continue
+            report = []
+            lines = parse_agenda_rows(words, report=report)
+            sample = ' '.join(item[4] for item in words[:120])
+            debug.append(f'{label}: {len(words)} words; ' +
+                         (f'{len(lines)} entries' if lines else 'no entries - ' + '; '.join(report)))
+            if lines and (best is None or len(lines) > len(best)):
+                best = lines
+            if best and len(best) >= 10:
+                write_ocr_debug(debug + ['', 'First words of the last attempt:', sample])
+                return best
+    write_ocr_debug(debug + ['', 'First words of the last attempt:', sample])
+    return best
+
+
 def ocr_schedule_grid(gray, language):
     """Try to read a photographed spreadsheet schedule from OCR word positions.
     A short log of what happened is written to the temp folder for troubleshooting."""
@@ -783,6 +947,12 @@ def ocr_image(image, language):
         grid_lines = ocr_schedule_grid(gray, language)
         if grid_lines:
             return '\n'.join(grid_lines)
+
+    # A weekly agenda picture has timed lines such as "8:30 - 17:00 Work" under day labels.
+    if any(len(AGENDA_TIME.findall(text)) >= 3 for text in variants):
+        agenda_lines = ocr_agenda_rows(gray, language)
+        if agenda_lines:
+            return '\n'.join(agenda_lines)
 
     def score(text):
         normalized = normalize_photo_cards(text)
