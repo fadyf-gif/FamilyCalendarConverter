@@ -97,6 +97,26 @@ class PhotoScheduleTests(unittest.TestCase):
         )
         self.assertEqual((christine.start_time, christine.end_time), (time(8), time(16)))
 
+    def test_repeated_headers_use_each_band_own_column_geometry(self):
+        words = build_words()
+        adjusted = []
+        band_height = 100 * SCALE
+        for left, top, right, bottom, text in words:
+            band = min(2, max(0, int((top - 100) / band_height)))
+            # Simulate a photographed rota whose weekly blocks have different
+            # horizontal scale and offset (for example, perspective/skew).
+            factor = (0.82, 1.0, 1.16)[band]
+            offset = band * 35
+            adjusted.append((left * factor + offset, top,
+                             right * factor + offset, bottom, text))
+        lines = parse_schedule_grid(adjusted, today=TODAY)
+        self.assertIsNotNone(lines)
+        events = extract_events(['\\n'.join(lines)], 'schedule.jpg')
+        by_key = {(event.title, event.start_date): event for event in events}
+        self.assertIn(('Pharmacy Shift – Christine', date(2026, 6, 21)), by_key)
+        self.assertIn(('Pharmacy Shift – Christine', date(2026, 7, 2)), by_key)
+        self.assertIn(('Pharmacy Shift – Camille', date(2026, 7, 9)), by_key)
+
     def test_missing_month_name_is_inferred_and_flagged(self):
         by_key = self.events_for(month_label=False)
         shift = by_key[('Pharmacy Shift \u2013 Christine', date(2026, 6, 21))]
