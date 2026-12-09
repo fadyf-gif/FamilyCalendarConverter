@@ -117,6 +117,28 @@ class PhotoScheduleTests(unittest.TestCase):
         self.assertIn(('Pharmacy Shift \u2013 Christine', date(2026, 7, 2)), by_key)
         self.assertIn(('Pharmacy Shift \u2013 Camille', date(2026, 7, 9)), by_key)
 
+
+    def test_schedule_survives_partial_ocr_of_day_numbers(self):
+        words = build_words()
+        # Simulate OCR recovering only six day labels from the first visible week.
+        # A complete seven-day row must not be a hard requirement when the
+        # weekday positions validate the dates that were actually recognized.
+        seen = 0
+        partial = []
+        for item in words:
+            text = item[4]
+            if text.isdigit() and 1 <= int(text) <= 31:
+                if int(text) not in {21, 22, 23, 24, 25, 26}:
+                    continue
+                seen += 1
+            partial.append(item)
+        lines = parse_schedule_grid(partial, today=TODAY)
+        self.assertIsNotNone(lines)
+        events = extract_events(['\\n'.join(lines)], 'schedule.jpg')
+        by_key = {(event.title, event.start_date): event for event in events}
+        self.assertIn(('Pharmacy Shift \\u2013 Christine', date(2026, 6, 21)), by_key)
+        self.assertIn(('Pharmacy Shift \\u2013 Zsa Zsa', date(2026, 6, 21)), by_key)
+
     def test_missing_month_name_is_inferred_and_flagged(self):
         by_key = self.events_for(month_label=False)
         shift = by_key[('Pharmacy Shift \u2013 Christine', date(2026, 6, 21))]
