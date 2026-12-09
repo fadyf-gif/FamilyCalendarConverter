@@ -1260,7 +1260,7 @@ def ocr_image(image, language):
             or (gray.width / max(1, gray.height) < 0.80 and max(map(len, variants)) > 300)):
         grid_lines = ocr_schedule_grid(gray, language)
         if grid_lines:
-            return '\\n'.join(grid_lines)
+            return '\n'.join(grid_lines)
         # Never send a recognizable staff rota to the generic photo-card parser.
         if roster_candidate:
             raise ValueError(
@@ -1285,7 +1285,7 @@ def ocr_image(image, language):
                 if visual_lines:
                     visual_candidates.append(visual_lines)
             if visual_candidates:
-                return '\\n'.join(max(visual_candidates, key=len))
+                return '\n'.join(max(visual_candidates, key=len))
         except Exception:
             pass
 
