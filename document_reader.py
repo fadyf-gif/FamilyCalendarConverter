@@ -5,6 +5,7 @@ import csv
 import difflib
 import os
 import re
+import statistics
 import tempfile
 import time
 from datetime import date
@@ -641,6 +642,132 @@ def parse_schedule_grid(words, today=None, report=None):
     return [item[2] for item in found]
 
 
+SHORT_SHIFT = re.compile(
+    r'^\s*(\d{1,2})(?:[:.](\d{2}))?\s*([AaPp])\.?[Mm]?\.?\s*[-\u2013\u2014~]+\s*'
+    r'(\d{1,2})(?:[:.](\d{2}))?\s*([AaPp])\.?[Mm]?\.?\s*[:;.,]?\s*(.+?)\s*$')
+SHORT_SHIFT_HINT = re.compile(r'\b\d{1,2}\s*[AaPp]\s*[-\u2013\u2014~]+\s*\d{1,2}\s*[AaPp]\s*[:;]')
+
+
+def short_clock(hour, minutes, marker):
+    hour = int(hour)
+    if not 1 <= hour <= 12:
+        return None
+    return f'{hour}:{int(minutes or 0):02d} {"AM" if marker in "Aa" else "PM"}'
+
+
+def parse_month_grid(words, today=None, report=None):
+    """Read a printed month calendar picture with a single weekday header: every day
+    cell holds the day number followed by lines such as "8A-4P: Chris". The month and
+    year come from the title, and the columns are found from the day numbers."""
+    today = today or date.today()
+
+    def fail(reason):
+        if report is not None:
+            report.append(reason)
+        return None
+
+    cleaned = []
+    for word in words:
+        left, top, right, bottom, text = float(word[0]), float(word[1]), float(word[2]), float(word[3]), str(word[4]).strip()
+        stripped = re.sub(r'^[^\w*]+|[^\w*]+$', '', text)
+        text = stripped or text
+        if text:
+            cleaned.append((left, top, right, bottom, text))
+    words = cleaned
+    if len(words) < 20:
+        return fail('too few words for a month calendar')
+    width = max(w[2] for w in words)
+    full_text = ' '.join(w[4] for w in sorted(words, key=lambda item: (round(item[1] / 10), item[0])))
+
+    bands = {}
+    for word in words:
+        if weekday_index(word[4]) is not None:
+            bands.setdefault(round(word[1] / max(12.0, word[3] - word[1])), set()).add(weekday_index(word[4]))
+    if sum(1 for names in bands.values() if len(names) >= 4) >= 2:
+        return fail('the weekday header repeats, so this is not a single month calendar')
+
+    month_year = None
+    for match in MONTH_YEAR.finditer(full_text):
+        month = MONTHS.get(match.group(1).lower().rstrip('.'))
+        if month:
+            month_year = (int(match.group(2)), month)
+            break
+    if month_year is None:
+        return fail('no month and year (such as "December 2026") found in the picture')
+    year, month = month_year
+    days_in_month = calendar.monthrange(year, month)[1]
+
+    heights = sorted(w[3] - w[1] for w in words)
+    median_height = heights[len(heights) // 2]
+    labels = [w for w in words if w[4].isdigit() and 1 <= int(w[4]) <= days_in_month and w[0] < 0.97 * width]
+    if len(labels) < 7:
+        return fail(f'only {len(labels)} day number(s) found')
+
+    labels.sort(key=lambda w: w[0])
+    columns = []
+    for label in labels:
+        for column in columns:
+            if abs(label[0] - column[-1][0]) <= 0.03 * width:
+                column.append(label)
+                break
+        else:
+            columns.append([label])
+    usable = []
+    for column in columns:
+        votes = {}
+        for label in column:
+            weekday = date(year, month, int(label[4])).weekday()
+            votes[weekday] = votes.get(weekday, 0) + 1
+        weekday, count = max(votes.items(), key=lambda item: item[1])
+        if count >= 2:
+            usable.append((weekday, [l for l in column if date(year, month, int(l[4])).weekday() == weekday]))
+    if len(usable) < 5:
+        return fail(f'day numbers line up in only {len(usable)} column(s)')
+    lefts = sorted(statistics.median(l[0] for l in col) for _, col in usable)
+    gaps = [b - a for a, b in zip(lefts, lefts[1:]) if b - a > 0.05 * width]
+    pitch = statistics.median(gaps) if gaps else width / 7
+
+    cells = []
+    for weekday, column in usable:
+        left = statistics.median(l[0] for l in column)
+        ordered = sorted(column, key=lambda l: l[1])
+        spacing = [b[1] - a[1] for a, b in zip(ordered, ordered[1:])]
+        row_height = statistics.median(spacing) if spacing else 190.0
+        for index, label in enumerate(ordered):
+            bottom = ordered[index + 1][1] - 2 if index + 1 < len(ordered) else label[1] + row_height * 0.98
+            cells.append((date(year, month, int(label[4])), label, left, bottom))
+
+    prefix = 'Pharmacy Shift' if 'pharmacy' in full_text.lower() else 'Shift'
+    used = {id(cell[1]) for cell in cells}
+
+    def day_text(day):
+        return f'{calendar.month_name[day.month]} {day.day}, {day.year}'
+
+    found = []
+    for day, label, left, bottom in cells:
+        content = [w for w in words if id(w) not in used and left - 0.1 * pitch <= w[0] < left + 0.9 * pitch
+                   and label[3] - 3 <= w[1] < bottom]
+        notes = []
+        for line in group_words_into_lines(content, tolerance=max(4.0, 0.5 * median_height)):
+            text = re.sub(r'\s+', ' ', line['text']).strip()
+            shift = SHORT_SHIFT.match(text)
+            start = short_clock(shift.group(1), shift.group(2), shift.group(3)) if shift else None
+            end = short_clock(shift.group(4), shift.group(5), shift.group(6)) if shift else None
+            if shift and start and end:
+                name = shift.group(7).strip(' -.')
+                found.append((day, 1, event_line(f'{prefix} \u2013 {name}', day_text(day), start, end,
+                                                description=f'{name}: {start}-{end}')))
+            elif len(re.findall(r'[A-Za-z]', text)) >= 3:
+                notes.append(re.sub(r"[^\w\s&'\-.()*/,:]", '', text).strip())
+        if notes:
+            found.append((day, 2, event_line(' '.join(notes), day_text(day), 'All day', description=REVIEW_PHOTO)))
+
+    if not found:
+        return fail(f'{len(cells)} day cells found, but no shift lines such as "8A-4P: Chris"')
+    found.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in found]
+
+
 AGENDA_TIME = re.compile(r'(\d{1,2})\s*[:.;]\s*(\d{2})\s*[-\u2013\u2014~=]+\s*(\d{1,2})\s*[:.;]\s*(\d{2})')
 AGENDA_RANGE = re.compile(r'(\w+)\s+(\d{1,2})\s*[-\u2013\u2014]\s*(?:(\w+)\s+)?(\d{1,2}),?\s+(\d{4})')
 UPCOMING_LINE = re.compile(r'^([A-Za-z]{3,9})\.?\s+(\d{1,2})\s+(.+)$')
@@ -884,12 +1011,13 @@ def ocr_agenda_rows(gray, language):
 
 
 def ocr_schedule_grid(gray, language):
-    """Try to read a photographed spreadsheet schedule from OCR word positions.
-    A short log of what happened is written to the temp folder for troubleshooting."""
+    """Try to read a photographed schedule (week grid or month calendar) from OCR word
+    positions. A short log of what happened is written to the temp folder."""
     started = time.monotonic()
     debug = ['Photo schedule reading log (FamilyCalendarConverter)', f'image size: {gray.size[0]}x{gray.size[1]}']
     sample = ''
     best = None
+    counts = []
     for scale in (1.0, 1.6):
         base = gray if scale == 1.0 else gray.resize(
             tuple(round(size * scale) for size in gray.size), Image.Resampling.LANCZOS)
@@ -901,28 +1029,19 @@ def ocr_schedule_grid(gray, language):
                     break
                 label = f'scale {scale} {name} psm {mode}'
                 try:
-                    data = pytesseract.image_to_data(picture, lang=language, config=f'--psm {mode}',
-                                                     output_type=pytesseract.Output.DICT, timeout=90)
+                    words = ocr_word_boxes(picture, language, mode)
                 except Exception as error:
                     debug.append(f'{label}: OCR failed ({error})')
                     continue
-                words = []
-                for index, text in enumerate(data['text']):
-                    try:
-                        confident = float(data['conf'][index]) >= 0
-                    except (TypeError, ValueError):
-                        confident = False
-                    if confident and str(text).strip():
-                        left, top = data['left'][index], data['top'][index]
-                        words.append((left, top, left + data['width'][index], top + data['height'][index], str(text)))
                 report = []
-                lines = parse_schedule_grid(words, report=report)
+                lines = parse_month_grid(words, report=report) or parse_schedule_grid(words, report=report)
                 sample = ' '.join(item[4] for item in words[:120])
                 debug.append(f'{label}: {len(words)} words; ' +
                              (f'{len(lines)} entries' if lines else 'no entries - ' + '; '.join(report)))
+                counts.append(len(lines) if lines else 0)
                 if lines and (best is None or len(lines) > len(best)):
                     best = lines
-                if best and len(best) >= 10:
+                if best and (len(best) >= 40 or (len(best) >= 10 and counts.count(len(best)) >= 2)):
                     write_ocr_debug(debug + ['', 'First words of the last attempt:', sample])
                     return best
     write_ocr_debug(debug + ['', 'First words of the last attempt:', sample])
@@ -942,8 +1061,8 @@ def ocr_image(image, language):
             raise ValueError('Tesseract OCR was not found. Keep the complete application folder together.') from error
         variants.append(text)
 
-    # A spreadsheet-style schedule has repeated weekday header bands. Read it by position.
-    if any(looks_like_week_grid(text) for text in variants):
+    # A schedule grid has weekday headers, or many shift lines such as "8A-4P: Chris".
+    if any(looks_like_week_grid(text) or len(SHORT_SHIFT_HINT.findall(text)) >= 6 for text in variants):
         grid_lines = ocr_schedule_grid(gray, language)
         if grid_lines:
             return '\n'.join(grid_lines)
