@@ -419,8 +419,14 @@ class MainWindow(QMainWindow):
             "separate",
         )
 
+        self.export_filtered = QCheckBox(
+            "Export only events matching the current Review filters"
+        )
+        self.export_filtered.setChecked(True)
+
         layout.addWidget(QLabel("Calendar output:"))
         layout.addWidget(self.calendar_selector)
+        layout.addWidget(self.export_filtered)
 
         export_ics = QPushButton("Export .ics calendar")
         export_ics.setObjectName("primaryButton")
@@ -833,9 +839,14 @@ class MainWindow(QMainWindow):
 
         self.refresh_event_table()
 
+    def events_for_export(self) -> list[ExtractedEvent]:
+        if getattr(self, "export_filtered", None) and self.export_filtered.isChecked():
+            return [event for event in self.events if self.event_matches_filters(event)]
+        return list(self.events)
+
     def export_calendar(self) -> None:
         approved = [
-            event for event in self.events
+            event for event in self.events_for_export()
             if event.approved and event.start_date
         ]
 
@@ -908,7 +919,7 @@ class MainWindow(QMainWindow):
     def export_backup(self) -> None:
         export_dir = Path(self.settings.get("export_dir") or EXPORT_DIR)
         output = export_dir / "family_calendar_converter_backup.csv"
-        export_csv(self.events, output)
+        export_csv(self.events_for_export(), output)
 
         QMessageBox.information(
             self,
