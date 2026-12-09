@@ -111,11 +111,11 @@ class PhotoScheduleTests(unittest.TestCase):
                              right * factor + offset, bottom, text))
         lines = parse_schedule_grid(adjusted, today=TODAY)
         self.assertIsNotNone(lines)
-        events = extract_events(['\\n'.join(lines)], 'schedule.jpg')
+        events = extract_events(['\n'.join(lines)], 'schedule.jpg')
         by_key = {(event.title, event.start_date): event for event in events}
-        self.assertIn(('Pharmacy Shift – Christine', date(2026, 6, 21)), by_key)
-        self.assertIn(('Pharmacy Shift – Christine', date(2026, 7, 2)), by_key)
-        self.assertIn(('Pharmacy Shift – Camille', date(2026, 7, 9)), by_key)
+        self.assertIn(('Pharmacy Shift \u2013 Christine', date(2026, 6, 21)), by_key)
+        self.assertIn(('Pharmacy Shift \u2013 Christine', date(2026, 7, 2)), by_key)
+        self.assertIn(('Pharmacy Shift \u2013 Camille', date(2026, 7, 9)), by_key)
 
     def test_missing_month_name_is_inferred_and_flagged(self):
         by_key = self.events_for(month_label=False)
