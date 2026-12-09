@@ -90,10 +90,10 @@ class PhotoScheduleTests(unittest.TestCase):
             adjusted.append((left, top, right, bottom, text))
         lines = parse_schedule_grid(adjusted, today=TODAY)
         self.assertIsNotNone(lines)
-        events = extract_events(['\\n'.join(lines)], 'schedule.jpg')
+        events = extract_events(['\n'.join(lines)], 'schedule.jpg')
         christine = next(
             event for event in events
-            if event.title == 'Pharmacy Shift \\u2013 Christine' and event.start_date == date(2026, 6, 21)
+            if event.title == 'Pharmacy Shift \u2013 Christine' and event.start_date == date(2026, 6, 21)
         )
         self.assertEqual((christine.start_time, christine.end_time), (time(8), time(16)))
 
