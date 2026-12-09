@@ -8,6 +8,7 @@ import re
 import statistics
 import tempfile
 import time
+from collections import Counter
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -407,17 +408,7 @@ def parse_calendar_grid(words, image_boxes, page_size):
     return [item[2] for item in found]
 
 
-SHIFT_TEXT = re.compile(
-    r'^(?P<name>[^\W\d_][^\d]*?)\s+(?P<start>\d{3,4})\s*[-\u2013\u2014~]\s*(?P<end>\d{3,4})'
-    r'\s*(?P<flag>\*{0,3})\s*(?P<rest>.*)$')
-SHIFT_ENTRY = re.compile(
-    r'(?P<name>[^\W\d_][^\d]*?)\s+(?P<start>\d{3,4})\s*[-\u2013\u2014~]\s*(?P<end>\d{3,4})'
-    r'\s*(?P<flag>\*{0,3})(?=\s|$)')
 GLUED_MONTH = re.compile(r'^([A-Za-z]{3,9})\.?(\d{1,2})$')
-REVIEW_PHOTO = 'REVIEW: Read from a photo; check the text and the date.'
-REVIEW_FLAGGED = 'REVIEW: This shift is marked with ** on the schedule; check the note.'
-REVIEW_INFERRED = ('REVIEW: The photo shows no month name, so the month was worked out from the weekdays '
-                   'and today\'s date; check it.')
 
 
 def clock_text(value):
@@ -464,6 +455,78 @@ def clean_ocr_words(words):
     return cleaned
 
 
+SHIFT_TEXT = re.compile(
+    r'^(?P<name>[^\W\d_][^\d]*?)\s+(?P<start>\d{3,4})\s*[-\u2013\u2014~_=]?\s*(?P<end>\d{3,4})'
+    r'\s*(?P<flag>\*{0,3})\s*(?P<rest>.*)$')
+REVIEW_PHOTO = 'REVIEW: Read from a photo; check the text and the date.'
+REVIEW_FLAGGED = 'REVIEW: This shift is marked with ** on the schedule; check the note.'
+REVIEW_INFERRED = ('REVIEW: The photo shows no month name, so the month was worked out from the weekdays '
+                   'and today\'s date; check it.')
+REVIEW_ABOVE = ('REVIEW: This week sits above the first weekday header in the photo, so its dates were '
+                'worked out as the week before the first dated week; check them.')
+
+
+def find_weekday_bands(words):
+    """Group OCR weekday words into header bands (one per printed week) and return
+    the bands sorted from the top, plus how many weekday words were seen."""
+    heads = sorted(((w, weekday_index(w[4])) for w in words if weekday_index(w[4]) is not None),
+                   key=lambda item: item[0][1])
+    clusters = []
+    for word, index in heads:
+        tolerance = max(8.0, 0.6 * (word[3] - word[1]))
+        for cluster in clusters:
+            if abs(cluster[0][0][1] - word[1]) <= tolerance:
+                cluster.append((word, index))
+                break
+        else:
+            clusters.append([(word, index)])
+    bands = [c for c in clusters if len({i for _, i in c}) >= 4]
+    bands.sort(key=lambda c: c[0][0][1])
+    return bands, len(heads)
+
+
+def schedule_band_regions(words):
+    """Top and bottom of every weekday header band found in raw OCR word boxes."""
+    words = clean_ocr_words([(float(w[0]), float(w[1]), float(w[2]), float(w[3]), w[4]) for w in words])
+    bands, _ = find_weekday_bands(words)
+    return [(min(w[1] for w, _ in band), max(w[3] for w, _ in band)) for band in bands]
+
+
+def repair_shift_records(records):
+    """Use the names and shift times that repeat across the whole schedule to fix
+    OCR slips such as "Camale" or "0809-1600". Every change is flagged for review."""
+    if len(records) < 6:
+        return
+    name_counts = Counter(r['name'].lower() for r in records)
+    display = {}
+    for r in records:
+        display.setdefault(r['name'].lower(), Counter())[r['name']] += 1
+    known_names = sorted(name for name, count in name_counts.items() if count >= 3)
+    pair_counts = Counter((r['start'].zfill(4), r['end'].zfill(4)) for r in records)
+    known_pairs = [pair for pair, count in pair_counts.items() if count >= 3]
+    for r in records:
+        r['notes'] = []
+        key = r['name'].lower()
+        if known_names and key not in known_names:
+            close = difflib.get_close_matches(key, known_names, n=1, cutoff=0.6)
+            if close:
+                fixed = display[close[0]].most_common(1)[0][0]
+                r['notes'].append(f'name read as "{r["name"]}", changed to "{fixed}"')
+                r['name'] = fixed
+            else:
+                r['notes'].append(f'name "{r["name"]}" was not recognised')
+        pair = (r['start'].zfill(4), r['end'].zfill(4))
+        if known_pairs and pair not in known_pairs:
+            distances = sorted((sum(a != b for a, b in zip(''.join(pair), ''.join(other))), other) for other in known_pairs)
+            if (distances[0][0] <= 1 and pair_counts[pair] <= 2
+                    and (len(distances) == 1 or distances[1][0] > distances[0][0])):
+                other = distances[0][1]
+                r['notes'].append(f'time read as {pair[0]}-{pair[1]}, changed to {other[0]}-{other[1]}')
+                r['start'], r['end'] = other
+            elif any(int(value[2:]) % 15 for value in pair):
+                r['notes'].append(f'unusual time {pair[0]}-{pair[1]}')
+
+
 def parse_schedule_grid(words, today=None, report=None):
     """Read a spreadsheet-style schedule from OCR word boxes: repeated weekday
     header bands, a row of day numbers under each band, and one cell of text per
@@ -478,49 +541,26 @@ def parse_schedule_grid(words, today=None, report=None):
 
     words = clean_ocr_words([(float(w[0]), float(w[1]), float(w[2]), float(w[3]), w[4]) for w in words])
 
-    heads = sorted(((w, weekday_index(w[4])) for w in words if weekday_index(w[4]) is not None),
-                   key=lambda item: item[0][1])
-    clusters = []
-    for word, index in heads:
-        tolerance = max(8.0, 0.6 * (word[3] - word[1]))
-        for cluster in clusters:
-            if abs(cluster[0][0][1] - word[1]) <= tolerance:
-                cluster.append((word, index))
-                break
-        else:
-            clusters.append([(word, index)])
-    bands = [c for c in clusters if len({i for _, i in c}) >= 4]
+    bands, head_count = find_weekday_bands(words)
     if not bands:
-        return fail(f'no weekday header band with 4 or more days (weekday words seen: {len(heads)})')
-    bands.sort(key=lambda c: c[0][0][1])
+        return fail(f'no weekday header band with 4 or more days (weekday words seen: {head_count})')
 
-    # Each repeated weekday header is its own coordinate system. A single
-    # global fit drifts when the photographed sheet has uneven columns or
-    # perspective distortion, silently dropping otherwise-readable shifts.
-    band_columns = {}
-    for band_number, band in enumerate(bands):
-        centers = {}
-        for word, weekday in band:
-            centers.setdefault(weekday, []).append((word[0] + word[2]) / 2)
-        centers = {weekday: statistics.median(xs) for weekday, xs in centers.items()}
-        ordered_centers = sorted(centers.items(), key=lambda item: item[1])
-        gaps = [b[1] - a[1] for a, b in zip(ordered_centers, ordered_centers[1:])
-                if b[1] > a[1]]
-        if len(ordered_centers) < 4 or not gaps:
-            continue
-        pitch = statistics.median(gaps)
+    points = [(index, (word[0] + word[2]) / 2) for band in bands for word, index in band]
+    mean_i = sum(p[0] for p in points) / len(points)
+    mean_x = sum(p[1] for p in points) / len(points)
+    spread = sum((p[0] - mean_i) ** 2 for p in points)
+    if spread == 0:
+        return fail('weekday columns could not be measured')
+    pitch = sum((p[0] - mean_i) * (p[1] - mean_x) for p in points) / spread
+    first_center = mean_x - mean_i * pitch
+    if pitch <= 0:
+        return fail('weekday columns run the wrong way')
 
-        def local_column(x, centers=centers, pitch=pitch):
-            weekday, center = min(centers.items(), key=lambda item: abs(item[1] - x))
-            return weekday if abs(center - x) <= pitch * 0.72 else None
-
-        band_columns[band_number] = local_column
-
-    if not band_columns:
-        return fail('weekday columns could not be measured from repeated headers')
+    def column_of(x):
+        index = int((x - (first_center - pitch / 2)) // pitch)
+        return index if 0 <= index < 7 else None
 
     band_words = {id(word) for band in bands for word, _ in band}
-
     regions = []
     for number, band in enumerate(bands):
         band_top = min(w[1] for w, _ in band)
@@ -533,25 +573,23 @@ def parse_schedule_grid(words, today=None, report=None):
     region_content = {}
     for number, (top, limit, band_height) in enumerate(regions):
         inside = [w for w in words if top - 2 <= w[1] < limit - 2 and id(w) not in band_words
-                  and number in band_columns and band_columns[number]((w[0] + w[2]) / 2) is not None]
+                  and column_of((w[0] + w[2]) / 2) is not None]
         numbers = [w for w in inside if w[4].isdigit() and 1 <= int(w[4]) <= 31 and w[1] - top < 2.5 * band_height]
         if len(numbers) < 4:
             continue
         date_top = min(w[1] for w in numbers)
-        number_height = statistics.median(w[3] - w[1] for w in numbers)
-        date_tolerance = max(0.7 * band_height, 1.25 * number_height)
-        date_row = [w for w in numbers if abs(w[1] - date_top) <= date_tolerance]
+        date_row = [w for w in numbers if abs(w[1] - date_top) <= 0.7 * band_height]
         date_row.sort(key=lambda w: w[0])
         date_bottom = max(w[3] for w in date_row)
         labels = {}
         for word in inside:
             month = MONTHS.get(re.sub(r'[^a-z]', '', word[4].lower()))
-            if month and abs(word[1] - date_top) <= date_tolerance:
+            if month and abs(word[1] - date_top) <= 0.7 * band_height:
                 following = [d for d in date_row if d[0] > word[0]]
                 if following:
                     labels[id(min(following, key=lambda d: d[0]))] = month
         for word in date_row:
-            column = band_columns[number]((word[0] + word[2]) / 2)
+            column = column_of((word[0] + word[2]) / 2)
             if (number, column) in cells:
                 continue
             cells[(number, column)] = len(sequence)
@@ -559,7 +597,7 @@ def parse_schedule_grid(words, today=None, report=None):
         region_content[number] = [w for w in inside if w[1] >= date_bottom - 1
                                   and not (w[1] <= date_top + 0.7 * band_height)]
 
-    if len(sequence) < 5:
+    if len(sequence) < 7:
         return fail(f'found {len(bands)} weekday band(s) but only {len(sequence)} day number(s) under them')
 
     segment, previous, segments = 0, None, []
@@ -605,82 +643,86 @@ def parse_schedule_grid(words, today=None, report=None):
     def day_text(day):
         return f'{calendar.month_name[day.month]} {day.day}, {day.year}'
 
-    # Rota mode: keep only valid staff/time assignments; discard OCR fragments.
-    roster_mode = sum(
-        len(list(SHIFT_ENTRY.finditer(line['text'])))
-        for content in region_content.values()
-        for line in group_words_into_lines(content)
-    ) >= 4
+    shift_records = []
+    note_lines = []
 
-    found = []
+    def read_cell(day, column_words, median_height, review=None, keep_notes=True):
+        tolerance = max(4.0, 0.5 * median_height)
+        notes = []
+
+        def flush_notes():
+            if notes:
+                note_lines.append((day, 2, event_line(' '.join(notes), day_text(day), 'All day',
+                                                      description=review or (REVIEW_INFERRED if inferred else REVIEW_PHOTO))))
+                notes.clear()
+
+        previous_top = None
+        for line in group_words_into_lines(column_words, tolerance=tolerance):
+            if previous_top is not None and line['top'] - previous_top > 2.2 * median_height:
+                flush_notes()
+            previous_top = line['top']
+            text = re.sub(r'\s+', ' ', line['text']).strip()
+            shift = SHIFT_TEXT.match(text)
+            if shift and clock_text(shift.group('start')) and clock_text(shift.group('end')):
+                flush_notes()
+                shift_records.append({'day': day, 'name': shift.group('name').strip(' -.'),
+                                      'start': shift.group('start'), 'end': shift.group('end'),
+                                      'flag': shift.group('flag'), 'rest': shift.group('rest').strip(),
+                                      'review': review, 'notes': []})
+            elif keep_notes:
+                cleaned = re.sub(r"[^\w\s&'\-.()*/,:]", '', text).strip()
+                if len(re.findall(r'[A-Za-z]', cleaned)) >= 3:
+                    notes.append(cleaned)
+        flush_notes()
+
     for number, content in region_content.items():
         heights = sorted(w[3] - w[1] for w in content) or [10.0]
         median_height = heights[len(heights) // 2]
-        # OCR boxes for letters and digits on the same printed baseline often have
-        # different top coordinates. A half-character tolerance split valid
-        # assignments. Use a near-character-height tolerance while keeping
-        # vertically stacked shifts separate.
-        # Some photographed rota cells produce noticeably different top coordinates
-        # for the name and numeric time boxes on the same printed baseline.
-        # A slightly wider grouping window recovers those split assignments;
-        # it remains below the spacing between separate shift rows.
-        tolerance = max(6.0, 1.2 * median_height)
         by_column = {}
         for word in content:
-            column = band_columns[number]((word[0] + word[2]) / 2)
+            column = column_of((word[0] + word[2]) / 2)
             if (number, column) in day_of:
                 by_column.setdefault(column, []).append(word)
         for column, column_words in by_column.items():
-            day = day_of[(number, column)]
-            notes = []
+            read_cell(day_of[(number, column)], column_words, median_height)
 
-            def flush_notes():
-                if notes:
-                    found.append((day, 2, event_line(' '.join(notes), day_text(day), 'All day',
-                                                    description=REVIEW_INFERRED if inferred else REVIEW_PHOTO)))
-                notes.clear()
+    # A week printed above the first weekday header (cut off at the top of the photo).
+    first_number = min(region_content) if region_content else None
+    if first_number == 0:
+        first_top = min(w[1] for w, _ in bands[0])
+        above = [w for w in words if w[3] <= first_top + 1 and column_of((w[0] + w[2]) / 2) is not None]
+        previous_week = {column: day_of[(0, column)] - timedelta(days=7)
+                         for column in range(7) if (0, column) in day_of}
+        if above and len(previous_week) >= 5:
+            heights = sorted(w[3] - w[1] for w in above)
+            median_height = heights[len(heights) // 2]
+            by_column = {}
+            for word in above:
+                by_column.setdefault(column_of((word[0] + word[2]) / 2), []).append(word)
+            for column, column_words in by_column.items():
+                if column in previous_week:
+                    read_cell(previous_week[column], column_words, median_height, review=REVIEW_ABOVE, keep_notes=False)
 
-            previous_top = None
-            for line in group_words_into_lines(column_words, tolerance=tolerance):
-                if previous_top is not None and line['top'] - previous_top > 2.2 * median_height:
-                    flush_notes()
-                previous_top = line['top']
-                text = re.sub(r'\s+', ' ', line['text']).strip()
-                shifts = list(SHIFT_ENTRY.finditer(text))
-                valid_shifts = []
-                for shift in shifts:
-                    start_time = clock_text(shift.group('start'))
-                    end_time = clock_text(shift.group('end'))
-                    if start_time and end_time:
-                        valid_shifts.append((shift, start_time, end_time))
-                if valid_shifts:
-                    flush_notes()
-                    for shift, start_time, end_time in valid_shifts:
-                        name = shift.group('name').strip(' -.')
-                        if inferred:
-                            description = REVIEW_INFERRED
-                        elif shift.group('flag'):
-                            description = REVIEW_FLAGGED
-                        else:
-                            description = f'{name}: {start_time}-{end_time}'
-                        found.append((day, 1, event_line(f'Pharmacy Shift – {name}', day_text(day),
-                                                        start_time, end_time, description=description)))
-                else:
-                    cleaned = re.sub(r"[^\w\s&'\-.()*/,:]", '', text).strip()
-                    # Retain meaningful rota annotations such as "Canada Day" or
-                    # "Alison back", but discard weekday labels and arbitrary OCR noise.
-                    note_lower = cleaned.casefold()
-                    meaningful_rota_note = (
-                        not roster_mode
-                        or any(term in note_lower for term in (
-                            'canada day', 'civic holiday', 'labour day', 'victoria day',
-                            'thanksgiving', 'christmas', 'good friday', 'holiday',
-                            'back', 'vacation', 'sick', 'leave', 'training', 'on call',
-                        ))
-                    )
-                    if meaningful_rota_note and len(re.findall(r'[A-Za-z]', cleaned)) >= 3:
-                        notes.append(cleaned)
-            flush_notes()
+    repair_shift_records(shift_records)
+
+    found = list(note_lines)
+    for r in shift_records:
+        start, end = clock_text(r['start'].zfill(4)), clock_text(r['end'].zfill(4))
+        if not start or not end:
+            continue
+        notes = list(r['notes'])
+        if r['review']:
+            description = r['review']
+        elif inferred:
+            description = REVIEW_INFERRED
+        elif notes:
+            description = 'REVIEW: OCR check - ' + '; '.join(notes) + '.'
+        elif r['flag']:
+            description = REVIEW_FLAGGED
+        else:
+            description = f'{r["name"]}: {start}-{end}' + (f' {r["rest"]}' if r['rest'] else '')
+        found.append((r['day'], 1, event_line(f'Pharmacy Shift \u2013 {r["name"]}', day_text(r['day']), start, end,
+                                             description=description)))
 
     if not found:
         return fail(f'{len(sequence)} dates found, but no shift or note text under them')
@@ -1024,180 +1066,6 @@ def ocr_word_boxes(picture, language, mode):
     return words
 
 
-
-def parse_horizontal_weekly_agenda(words, picture, today=None):
-    """Read a seven-column weekly agenda with days across the top and hours down
-    the left. Colored appointment cards provide vertical boundaries; OCR supplies
-    the card text. Returns event lines or None when the layout cannot be resolved."""
-    today = today or date.today()
-    words = [(float(w[0]), float(w[1]), float(w[2]), float(w[3]), str(w[4]).strip())
-             for w in words if str(w[4]).strip()]
-    if len(words) < 12:
-        return None
-
-    weekday_abbr = {
-        'mon': 0, 'monday': 0, 'tue': 1, 'tues': 1, 'tuesday': 1,
-        'wed': 2, 'wednesday': 2, 'thu': 3, 'thur': 3, 'thurs': 3,
-        'thursday': 3, 'fri': 4, 'friday': 4, 'sat': 5, 'saturday': 5,
-        'sun': 6, 'sunday': 6,
-    }
-    header_words = []
-    for word in words:
-        if word[1] > picture.height * 0.24:
-            continue
-        token = re.sub(r'[^a-z]', '', word[4].lower())
-        if token in weekday_abbr:
-            header_words.append((word, weekday_abbr[token]))
-    by_day = {}
-    for word, index in header_words:
-        by_day.setdefault(index, []).append(word)
-    if len(by_day) < 5:
-        return None
-
-    centers = {}
-    for index, items in by_day.items():
-        centers[index] = statistics.median((w[0] + w[2]) / 2 for w in items)
-    ordered = sorted(centers.items(), key=lambda item: item[1])
-    if len(ordered) < 5:
-        return None
-    x_centers = [x for _, x in ordered]
-    gaps = [b - a for a, b in zip(x_centers, x_centers[1:])]
-    pitch = statistics.median(gaps)
-    if pitch <= 20:
-        return None
-    boundaries = [x_centers[0] - pitch / 2]
-    boundaries.extend((a + b) / 2 for a, b in zip(x_centers, x_centers[1:]))
-    boundaries.append(x_centers[-1] + pitch / 2)
-
-    full_text = ' '.join(w[4] for w in sorted(words, key=lambda w: (round(w[1] / 12), w[0])))
-    range_match = AGENDA_RANGE.search(full_text)
-    if range_match:
-        month = MONTHS.get(range_match.group(1).lower())
-        year = int(range_match.group(5))
-        first_day = date(year, month, int(range_match.group(2))) if month else None
-    else:
-        first_day = None
-    if first_day is None:
-        # Fall back to the month/day printed beside the first weekday header.
-        first_header = min((w for w, _ in header_words), key=lambda w: w[0])
-        nearby = [w for w in words if abs(w[1] - first_header[1]) < max(18, first_header[3] - first_header[1])
-                  and w[0] > first_header[2] and w[0] - first_header[2] < pitch * 0.7]
-        month_word = next((w for w in nearby if MONTHS.get(w[4].lower().rstrip('.,'))), None)
-        day_word = next((w for w in nearby if w[4].isdigit() and 1 <= int(w[4]) <= 31), None)
-        if month_word and day_word:
-            first_day = date(today.year, MONTHS[month_word[4].lower().rstrip('.,')], int(day_word[4]))
-    if first_day is None:
-        return None
-
-    # The day headings should form one consecutive week, left to right.
-    ordered_days = [index for index, _ in ordered]
-    if any((first_day.weekday() + i) % 7 != index for i, index in enumerate(ordered_days)):
-        return None
-
-    # Read the hourly labels in the narrow column to the left of the first day.
-    axis_right = boundaries[0]
-    axis_words = [w for w in words if w[2] < axis_right and w[1] > picture.height * 0.12
-                  and w[1] < picture.height * 0.85]
-    axis_lines = group_words_into_lines(axis_words, tolerance=12)
-    hour_points = []
-    for line in axis_lines:
-        match = re.search(r'\b(1[0-2]|[1-9])\s*[:.]?\s*([AaPp])\s*[Mm]?\b', line['text'])
-        if not match:
-            continue
-        hour = int(match.group(1)) % 12 + (12 if match.group(2).lower() == 'p' else 0)
-        hour_points.append((line['top'] + 8, hour * 60))
-    hour_points.sort()
-    if len(hour_points) < 3:
-        return None
-
-    def minutes_at(y):
-        if y <= hour_points[0][0]:
-            a, b = hour_points[0], hour_points[1]
-        elif y >= hour_points[-1][0]:
-            a, b = hour_points[-2], hour_points[-1]
-        else:
-            for a, b in zip(hour_points, hour_points[1:]):
-                if a[0] <= y <= b[0]:
-                    break
-        if b[0] == a[0]:
-            return None
-        return round(a[1] + (y - a[0]) * (b[1] - a[1]) / (b[0] - a[0]))
-
-    # Find pastel appointment-card bands. Text and grid lines are excluded by
-    # requiring a substantial run of bright, chromatic pixels across a column.
-    rgb = picture.convert('RGB')
-    pixels = rgb.load()
-    card_regions = []
-    for col in range(len(ordered)):
-        left = max(0, int(boundaries[col] + 2))
-        right = min(rgb.width, int(boundaries[col + 1] - 2))
-        if right - left < 30:
-            continue
-        row_hits = []
-        for y in range(int(picture.height * 0.18), int(picture.height * 0.78)):
-            hits = 0
-            for x in range(left, right, 3):
-                r, g, b = pixels[x, y]
-                if min(r, g, b) > 150 and max(r, g, b) - min(r, g, b) > 16:
-                    hits += 1
-            if hits >= max(5, int((right - left) / 3 * 0.30)):
-                row_hits.append(y)
-        runs = []
-        for y in row_hits:
-            if runs and y - runs[-1][-1] <= 3:
-                runs[-1].append(y)
-            else:
-                runs.append([y])
-        for run in runs:
-            top, bottom = run[0], run[-1]
-            if bottom - top >= 14:
-                card_regions.append((col, top, bottom))
-
-    if not card_regions:
-        return None
-
-    found = []
-    for col, top, bottom in card_regions:
-        x_left, x_right = boundaries[col], boundaries[col + 1]
-        card_words = [w for w in words if x_left <= (w[0] + w[2]) / 2 < x_right
-                      and top - 2 <= (w[1] + w[3]) / 2 <= bottom + 2
-                      and re.search(r'[A-Za-z]', w[4])]
-        if not card_words:
-            continue
-        lines = group_words_into_lines(card_words, tolerance=12)
-        texts = [re.sub(r'\s+', ' ', line['text']).strip() for line in lines]
-        texts = [t for t in texts if len(re.findall(r'[A-Za-z]', t)) >= 2]
-        if not texts:
-            continue
-        location = ''
-        if len(texts) > 1 and texts[-1].startswith('(') and texts[-1].endswith(')'):
-            location = texts.pop()[1:-1].strip()
-        title = ' '.join(texts)
-        title = re.sub(r'^[^A-Za-z]+', '', title).strip()
-        if len(re.findall(r'[A-Za-z]', title)) < 3:
-            continue
-
-        # Card edges sit just inside the corresponding hour grid lines. A small
-        # inset aligns the inferred time with the grid rather than the text baseline.
-        start_minutes = minutes_at(top + 10)
-        end_minutes = minutes_at(bottom + 10)
-        if start_minutes is None or end_minutes is None:
-            continue
-        start_minutes = max(0, min(1439, round(start_minutes / 5) * 5))
-        end_minutes = max(0, min(1440, round(end_minutes / 5) * 5))
-        if end_minutes <= start_minutes:
-            continue
-        start = f'{(start_minutes // 60) % 12 or 12}:{start_minutes % 60:02d} {"AM" if start_minutes < 720 else "PM"}'
-        end = f'{(end_minutes // 60) % 12 or 12}:{end_minutes % 60:02d} {"AM" if end_minutes < 720 else "PM"}'
-        day = first_day + timedelta(days=ordered_days[col] - first_day.weekday())
-        day_text = f'{calendar.month_name[day.month]} {day.day}, {day.year}'
-        found.append((day, top, event_line(title, day_text, start, end, location=location,
-                                           description='REVIEW: Date and time inferred from the visual weekly grid; verify against the original.')))
-    if not found:
-        return None
-    found.sort(key=lambda item: (item[0], item[1]))
-    return [item[2] for item in found]
-
 def ocr_agenda_rows(gray, language):
     """Try to read a weekly family agenda picture from OCR word positions."""
     started = time.monotonic()
@@ -1230,49 +1098,90 @@ def ocr_agenda_rows(gray, language):
     return best
 
 
+def ocr_schedule_strips(gray, language, tops, mode, binary, text_height):
+    """OCR a photographed schedule one printed week at a time, enlarged so the small
+    cell text is readable, and return the word boxes in the coordinates of the whole picture."""
+    width, height = gray.size
+    factor = min(4.0, max(1.0, 36.0 / max(text_height, 6.0)))
+    cuts = [0] + [max(0, int(top) - 6) for top in tops] + [height]
+    words = []
+    for index in range(len(cuts) - 1):
+        top, bottom = cuts[index], cuts[index + 1]
+        if bottom - top < 12:
+            continue
+        strip = gray.crop((0, top, width, bottom))
+        if factor > 1.05:
+            strip = strip.resize((round(width * factor), round((bottom - top) * factor)), Image.Resampling.LANCZOS)
+        if binary:
+            strip = strip.point(lambda value: 255 if value > 140 else 0)
+        for left, y, right, lower, text in ocr_word_boxes(strip, language, mode):
+            words.append((left / factor, top + y / factor, right / factor, top + lower / factor, text))
+    return words
+
+
 def ocr_schedule_grid(gray, language):
     """Try to read a photographed schedule (week grid or month calendar) from OCR word
     positions. A short log of what happened is written to the temp folder."""
     started = time.monotonic()
     debug = ['Photo schedule reading log (FamilyCalendarConverter)', f'image size: {gray.size[0]}x{gray.size[1]}']
-    sample = ''
-    best = None
-    best_score = (-1, -1)
+    state = {'best': None, 'sample': '', 'strips': False}
     counts = []
+
+    def consider(label, words, lines, report):
+        debug.append(f'{label}: {len(words)} words; ' +
+                     (f'{len(lines)} entries' if lines else 'no entries - ' + '; '.join(report)))
+        counts.append(len(lines) if lines else 0)
+        state['sample'] = ' '.join(item[4] for item in words[:120])
+        if lines and (state['best'] is None or len(lines) > len(state['best'])):
+            state['best'] = lines
+        best = state['best']
+        return bool(best) and (len(best) >= 150 or (len(best) >= 10 and counts.count(len(best)) >= 2))
+
+    def finish():
+        write_ocr_debug(debug + ['', 'First words of the last attempt:', state['sample']])
+        return state['best']
+
     for scale in (1.0, 1.6):
         base = gray if scale == 1.0 else gray.resize(
             tuple(round(size * scale) for size in gray.size), Image.Resampling.LANCZOS)
         black_on_white = base.point(lambda value: 255 if value > 120 else 0)
         for name, picture in (('black-on-white', black_on_white), ('grayscale', base)):
             for mode in (11, 6):
-                if time.monotonic() - started > 300:
+                if time.monotonic() - started > 420:
                     debug.append('stopped: time limit reached')
-                    break
+                    return finish()
                 label = f'scale {scale} {name} psm {mode}'
                 try:
                     words = ocr_word_boxes(picture, language, mode)
                 except Exception as error:
                     debug.append(f'{label}: OCR failed ({error})')
                     continue
+
+                # Several printed weeks: read each week on its own, enlarged. This finds
+                # far more of the small cell text than one pass over the whole picture.
+                if scale == 1.0 and not state['strips']:
+                    tops = [top for top, _ in schedule_band_regions(words)]
+                    if len(tops) >= 2:
+                        state['strips'] = True
+                        text_height = statistics.median([w[3] - w[1] for w in words]) if words else 12.0
+                        for strip_label, strip_mode, strip_binary in (
+                                ('weekly strips psm 6', 6, False), ('weekly strips psm 11', 11, False),
+                                ('weekly strips psm 6 black-on-white', 6, True)):
+                            try:
+                                strip_words = ocr_schedule_strips(gray, language, tops, strip_mode, strip_binary, text_height)
+                            except Exception as error:
+                                debug.append(f'{strip_label}: OCR failed ({error})')
+                                continue
+                            strip_report = []
+                            strip_lines = parse_schedule_grid(strip_words, report=strip_report)
+                            if consider(strip_label, strip_words, strip_lines, strip_report):
+                                return finish()
+
                 report = []
                 lines = parse_month_grid(words, report=report) or parse_schedule_grid(words, report=report)
-                sample = ' '.join(item[4] for item in words[:120])
-                debug.append(f'{label}: {len(words)} words; ' +
-                             (f'{len(lines)} entries' if lines else 'no entries - ' + '; '.join(report)))
-                counts.append(len(lines) if lines else 0)
-                # Two low-resolution OCR passes can agree on the same incomplete
-                # set of shifts. Compare every scale/segmentation candidate and
-                # rank by timed shifts, not by notes or total line count.
-                timed_count = sum(
-                    1 for line in (lines or [])
-                    if len(line.split(' | ')) >= 4 and parse_time_range(line.split(' | ')[2])[0] is not None
-                )
-                score = (timed_count, len(lines or []))
-                if lines and score > best_score:
-                    best, best_score = lines, score
-    debug.append(f'best candidate: {best_score[0]} timed shifts; {best_score[1]} total entries')
-    write_ocr_debug(debug + ['', 'First words of the last attempt:', sample])
-    return best
+                if consider(label, words, lines, report):
+                    return finish()
+    return finish()
 
 
 def ocr_image(image, language):
@@ -1288,45 +1197,11 @@ def ocr_image(image, language):
             raise ValueError('Tesseract OCR was not found. Keep the complete application folder together.') from error
         variants.append(text)
 
-    # Portrait rota screenshots often have small OCR text and repeated weekday bands.
-    # Force the positional schedule reader for portrait images instead of relying only
-    # on a successful first-pass text classification.
-    roster_candidate = (
-        gray.width / max(1, gray.height) < 0.80
-        and max(sum(1 for _ in SHIFT_ENTRY.finditer(text)) for text in variants) >= 4
-    )
-    if (any(looks_like_week_grid(text) or len(SHORT_SHIFT_HINT.findall(text)) >= 6 for text in variants)
-            or (gray.width / max(1, gray.height) < 0.80 and max(map(len, variants)) > 300)):
+    # A schedule grid has weekday headers, or many shift lines such as "8A-4P: Chris".
+    if any(looks_like_week_grid(text) or len(SHORT_SHIFT_HINT.findall(text)) >= 6 for text in variants):
         grid_lines = ocr_schedule_grid(gray, language)
         if grid_lines:
             return '\n'.join(grid_lines)
-        # Never send a recognizable staff rota to the generic photo-card parser.
-        if roster_candidate:
-            raise ValueError(
-                'This looks like a staff rota, but its date grid could not be read reliably. '
-                'No events were imported to avoid creating incorrect shifts. Try a sharper, '
-                'straight-on photo that includes the full calendar.'
-            )
-
-    # A horizontal weekly planner uses seven day columns and a vertical hourly axis.
-    # Preserve color card geometry while running OCR at the same scaled dimensions.
-    if gray.width / max(1, gray.height) > 1.10:
-        try:
-            rgb = ImageOps.exif_transpose(image).convert('RGB')
-            if rgb.size != gray.size:
-                rgb = rgb.resize(gray.size, Image.Resampling.LANCZOS)
-            # Retry both OCR segmentation modes; PSM 6 often recovers day headings
-            # that PSM 11 fragments in dense weekly planner images.
-            visual_candidates = []
-            for mode in (11, 6):
-                visual_words = ocr_word_boxes(gray, language, mode)
-                visual_lines = parse_horizontal_weekly_agenda(visual_words, rgb)
-                if visual_lines:
-                    visual_candidates.append(visual_lines)
-            if visual_candidates:
-                return '\n'.join(max(visual_candidates, key=len))
-        except Exception:
-            pass
 
     # A weekly agenda picture has timed lines such as "8:30 - 17:00 Work" under day labels.
     if any(len(AGENDA_TIME.findall(text)) >= 3 for text in variants):
