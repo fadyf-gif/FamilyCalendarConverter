@@ -620,7 +620,11 @@ def parse_schedule_grid(words, today=None, report=None):
         # different top coordinates. A half-character tolerance split valid
         # assignments. Use a near-character-height tolerance while keeping
         # vertically stacked shifts separate.
-        tolerance = max(6.0, 0.9 * median_height)
+        # Some photographed rota cells produce noticeably different top coordinates
+        # for the name and numeric time boxes on the same printed baseline.
+        # A slightly wider grouping window recovers those split assignments;
+        # it remains below the spacing between separate shift rows.
+        tolerance = max(6.0, 1.2 * median_height)
         by_column = {}
         for word in content:
             column = band_columns[number]((word[0] + word[2]) / 2)
