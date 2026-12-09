@@ -8,7 +8,7 @@ import re
 import statistics
 import tempfile
 import time
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import fitz
