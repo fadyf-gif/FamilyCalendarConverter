@@ -624,7 +624,7 @@ def parse_schedule_grid(words, today=None, report=None):
                 if previous_top is not None and line['top'] - previous_top > 2.2 * median_height:
                     flush_notes()
                 previous_top = line['top']
-                text = re.sub(r'\\s+', ' ', line['text']).strip()
+                text = re.sub(r'\s+', ' ', line['text']).strip()
                 shifts = list(SHIFT_ENTRY.finditer(text))
                 valid_shifts = []
                 for shift in shifts:
@@ -645,7 +645,7 @@ def parse_schedule_grid(words, today=None, report=None):
                         found.append((day, 1, event_line(f'Pharmacy Shift – {name}', day_text(day),
                                                         start_time, end_time, description=description)))
                 elif not roster_mode:
-                    cleaned = re.sub(r"[^\\w\\s&'\\-.()*/,:]", '', text).strip()
+                    cleaned = re.sub(r"[^\w\s&'\-.()*/,:]", '', text).strip()
                     if len(re.findall(r'[A-Za-z]', cleaned)) >= 3:
                         notes.append(cleaned)
             flush_notes()
