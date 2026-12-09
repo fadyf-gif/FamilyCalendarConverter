@@ -592,6 +592,13 @@ def parse_schedule_grid(words, today=None, report=None):
     def day_text(day):
         return f'{calendar.month_name[day.month]} {day.day}, {day.year}'
 
+    # Rota mode: keep only valid staff/time assignments; discard OCR fragments.
+    roster_mode = sum(
+        len(list(SHIFT_ENTRY.finditer(line['text'])))
+        for content in region_content.values()
+        for line in group_words_into_lines(content)
+    ) >= 4
+
     found = []
     for number, content in region_content.items():
         heights = sorted(w[3] - w[1] for w in content) or [10.0]
@@ -607,38 +614,38 @@ def parse_schedule_grid(words, today=None, report=None):
             notes = []
 
             def flush_notes():
-                if notes:
+                if notes and not roster_mode:
                     found.append((day, 2, event_line(' '.join(notes), day_text(day), 'All day',
                                                     description=REVIEW_INFERRED if inferred else REVIEW_PHOTO)))
-                    notes.clear()
+                notes.clear()
 
             previous_top = None
             for line in group_words_into_lines(column_words, tolerance=tolerance):
                 if previous_top is not None and line['top'] - previous_top > 2.2 * median_height:
                     flush_notes()
                 previous_top = line['top']
-                text = re.sub(r'\s+', ' ', line['text']).strip()
+                text = re.sub(r'\\s+', ' ', line['text']).strip()
                 shifts = list(SHIFT_ENTRY.finditer(text))
                 valid_shifts = []
                 for shift in shifts:
-                    start = clock_text(shift.group('start'))
-                    end = clock_text(shift.group('end'))
-                    if start and end:
-                        valid_shifts.append((shift, start, end))
+                    start_time = clock_text(shift.group('start'))
+                    end_time = clock_text(shift.group('end'))
+                    if start_time and end_time:
+                        valid_shifts.append((shift, start_time, end_time))
                 if valid_shifts:
                     flush_notes()
-                    for shift, start, end in valid_shifts:
+                    for shift, start_time, end_time in valid_shifts:
                         name = shift.group('name').strip(' -.')
                         if inferred:
                             description = REVIEW_INFERRED
                         elif shift.group('flag'):
                             description = REVIEW_FLAGGED
                         else:
-                            description = f'{name}: {start}-{end}'
-                        found.append((day, 1, event_line(f'Pharmacy Shift \u2013 {name}', day_text(day), start, end,
-                                                        description=description)))
-                else:
-                    cleaned = re.sub(r"[^\w\s&'\-.()*/,:]", '', text).strip()
+                            description = f'{name}: {start_time}-{end_time}'
+                        found.append((day, 1, event_line(f'Pharmacy Shift – {name}', day_text(day),
+                                                        start_time, end_time, description=description)))
+                elif not roster_mode:
+                    cleaned = re.sub(r"[^\\w\\s&'\\-.()*/,:]", '', text).strip()
                     if len(re.findall(r'[A-Za-z]', cleaned)) >= 3:
                         notes.append(cleaned)
             flush_notes()
@@ -1245,11 +1252,22 @@ def ocr_image(image, language):
     # Portrait rota screenshots often have small OCR text and repeated weekday bands.
     # Force the positional schedule reader for portrait images instead of relying only
     # on a successful first-pass text classification.
+    roster_candidate = (
+        gray.width / max(1, gray.height) < 0.80
+        and max(sum(1 for _ in SHIFT_ENTRY.finditer(text)) for text in variants) >= 4
+    )
     if (any(looks_like_week_grid(text) or len(SHORT_SHIFT_HINT.findall(text)) >= 6 for text in variants)
             or (gray.width / max(1, gray.height) < 0.80 and max(map(len, variants)) > 300)):
         grid_lines = ocr_schedule_grid(gray, language)
         if grid_lines:
-            return '\n'.join(grid_lines)
+            return '\\n'.join(grid_lines)
+        # Never send a recognizable staff rota to the generic photo-card parser.
+        if roster_candidate:
+            raise ValueError(
+                'This looks like a staff rota, but its date grid could not be read reliably. '
+                'No events were imported to avoid creating incorrect shifts. Try a sharper, '
+                'straight-on photo that includes the full calendar.'
+            )
 
     # A horizontal weekly planner uses seven day columns and a vertical hourly axis.
     # Preserve color card geometry while running OCR at the same scaled dimensions.
@@ -1258,10 +1276,16 @@ def ocr_image(image, language):
             rgb = ImageOps.exif_transpose(image).convert('RGB')
             if rgb.size != gray.size:
                 rgb = rgb.resize(gray.size, Image.Resampling.LANCZOS)
-            visual_words = ocr_word_boxes(gray, language, 11)
-            visual_lines = parse_horizontal_weekly_agenda(visual_words, rgb)
-            if visual_lines:
-                return '\n'.join(visual_lines)
+            # Retry both OCR segmentation modes; PSM 6 often recovers day headings
+            # that PSM 11 fragments in dense weekly planner images.
+            visual_candidates = []
+            for mode in (11, 6):
+                visual_words = ocr_word_boxes(gray, language, mode)
+                visual_lines = parse_horizontal_weekly_agenda(visual_words, rgb)
+                if visual_lines:
+                    visual_candidates.append(visual_lines)
+            if visual_candidates:
+                return '\\n'.join(max(visual_candidates, key=len))
         except Exception:
             pass
 
