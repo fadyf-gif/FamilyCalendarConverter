@@ -1238,8 +1238,8 @@ def ocr_image(image, language):
     # Portrait rota screenshots often have small OCR text and repeated weekday bands.
     # Force the positional schedule reader for portrait images instead of relying only
     # on a successful first-pass text classification.
-    if (gray.width / max(1, gray.height) < 0.80
-            or any(looks_like_week_grid(text) or len(SHORT_SHIFT_HINT.findall(text)) >= 6 for text in variants)):
+    if (any(looks_like_week_grid(text) or len(SHORT_SHIFT_HINT.findall(text)) >= 6 for text in variants)
+            or (gray.width / max(1, gray.height) < 0.80 and max(map(len, variants)) > 300)):
         grid_lines = ocr_schedule_grid(gray, language)
         if grid_lines:
             return '\n'.join(grid_lines)
