@@ -410,6 +410,9 @@ def parse_calendar_grid(words, image_boxes, page_size):
 SHIFT_TEXT = re.compile(
     r'^(?P<name>[^\W\d_][^\d]*?)\s+(?P<start>\d{3,4})\s*[-\u2013\u2014~]\s*(?P<end>\d{3,4})'
     r'\s*(?P<flag>\*{0,3})\s*(?P<rest>.*)$')
+SHIFT_ENTRY = re.compile(
+    r'(?P<name>[^\W\d_][^\d]*?)\s+(?P<start>\d{3,4})\s*[-\u2013\u2014~]\s*(?P<end>\d{3,4})'
+    r'\s*(?P<flag>\*{0,3})(?=\s|$)')
 GLUED_MONTH = re.compile(r'^([A-Za-z]{3,9})\.?(\d{1,2})$')
 REVIEW_PHOTO = 'REVIEW: Read from a photo; check the text and the date.'
 REVIEW_FLAGGED = 'REVIEW: This shift is marked with ** on the schedule; check the note.'
@@ -615,11 +618,30 @@ def parse_schedule_grid(words, today=None, report=None):
                     flush_notes()
                 previous_top = line['top']
                 text = re.sub(r'\s+', ' ', line['text']).strip()
-                shift = SHIFT_TEXT.match(text)
-                start = clock_text(shift.group('start')) if shift else None
-                end = clock_text(shift.group('end')) if shift else None
-                if shift and start and end:
+                shifts = list(SHIFT_ENTRY.finditer(text))
+                valid_shifts = []
+                for shift in shifts:
+                    start = clock_text(shift.group('start'))
+                    end = clock_text(shift.group('end'))
+                    if start and end:
+                        valid_shifts.append((shift, start, end))
+                if valid_shifts:
                     flush_notes()
+                    for shift, start, end in valid_shifts:
+                        name = shift.group('name').strip(' -.')
+                        if inferred:
+                            description = REVIEW_INFERRED
+                        elif shift.group('flag'):
+                            description = REVIEW_FLAGGED
+                        else:
+                            description = f'{name}: {start}-{end}'
+                        found.append((day, 1, event_line(f'Pharmacy Shift \u2013 {name}', day_text(day), start, end,
+                                                        description=description)))
+                else:
+                    cleaned = re.sub(r"[^\w\s&'\-.()*/,:]", '', text).strip()
+                    if len(re.findall(r'[A-Za-z]', cleaned)) >= 3:
+                        notes.append(cleaned)
+            flush_notes()
                     name = shift.group('name').strip(' -.')
                     rest = shift.group('rest').strip()
                     if inferred:
