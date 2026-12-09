@@ -79,6 +79,24 @@ class PhotoScheduleTests(unittest.TestCase):
         self.assertIn(('Pharmacy Shift \u2013 Christine', date(2026, 6, 21)), by_key)
         self.assertIn(('Pharmacy Shift \u2013 Christine', date(2026, 7, 2)), by_key)
 
+    def test_name_and_time_with_misaligned_ocr_boxes_still_form_shift(self):
+        words = build_words()
+        # OCR can place digit boxes lower than capital letters on the same line.
+        adjusted = []
+        for left, top, right, bottom, text in words:
+            if text == '0800-1600':
+                top += 10
+                bottom += 10
+            adjusted.append((left, top, right, bottom, text))
+        lines = parse_schedule_grid(adjusted, today=TODAY)
+        self.assertIsNotNone(lines)
+        events = extract_events(['\\n'.join(lines)], 'schedule.jpg')
+        christine = next(
+            event for event in events
+            if event.title == 'Pharmacy Shift \\u2013 Christine' and event.start_date == date(2026, 6, 21)
+        )
+        self.assertEqual((christine.start_time, christine.end_time), (time(8), time(16)))
+
     def test_missing_month_name_is_inferred_and_flagged(self):
         by_key = self.events_for(month_label=False)
         shift = by_key[('Pharmacy Shift \u2013 Christine', date(2026, 6, 21))]
