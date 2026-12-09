@@ -97,6 +97,23 @@ class PhotoScheduleTests(unittest.TestCase):
         )
         self.assertEqual((christine.start_time, christine.end_time), (time(8), time(16)))
 
+    def test_name_and_time_with_large_vertical_box_offset_still_form_shift(self):
+        words = build_words()
+        adjusted = []
+        for left, top, right, bottom, text in words:
+            if text == '0800-1600':
+                top += 18
+                bottom += 18
+            adjusted.append((left, top, right, bottom, text))
+        lines = parse_schedule_grid(adjusted, today=TODAY)
+        self.assertIsNotNone(lines)
+        events = extract_events(['\n'.join(lines)], 'schedule.jpg')
+        christine = next(
+            event for event in events
+            if event.title == 'Pharmacy Shift \u2013 Christine' and event.start_date == date(2026, 6, 21)
+        )
+        self.assertEqual((christine.start_time, christine.end_time), (time(8), time(16)))
+
     def test_repeated_headers_use_each_band_own_column_geometry(self):
         words = build_words()
         adjusted = []
