@@ -614,7 +614,7 @@ def parse_schedule_grid(words, today=None, report=None):
             notes = []
 
             def flush_notes():
-                if notes and not roster_mode:
+                if notes:
                     found.append((day, 2, event_line(' '.join(notes), day_text(day), 'All day',
                                                     description=REVIEW_INFERRED if inferred else REVIEW_PHOTO)))
                 notes.clear()
@@ -644,9 +644,20 @@ def parse_schedule_grid(words, today=None, report=None):
                             description = f'{name}: {start_time}-{end_time}'
                         found.append((day, 1, event_line(f'Pharmacy Shift – {name}', day_text(day),
                                                         start_time, end_time, description=description)))
-                elif not roster_mode:
+                else:
                     cleaned = re.sub(r"[^\w\s&'\-.()*/,:]", '', text).strip()
-                    if len(re.findall(r'[A-Za-z]', cleaned)) >= 3:
+                    # Retain meaningful rota annotations such as "Canada Day" or
+                    # "Alison back", but discard weekday labels and arbitrary OCR noise.
+                    note_lower = cleaned.casefold()
+                    meaningful_rota_note = (
+                        not roster_mode
+                        or any(term in note_lower for term in (
+                            'canada day', 'civic holiday', 'labour day', 'victoria day',
+                            'thanksgiving', 'christmas', 'good friday', 'holiday',
+                            'back', 'vacation', 'sick', 'leave', 'training', 'on call',
+                        ))
+                    )
+                    if meaningful_rota_note and len(re.findall(r'[A-Za-z]', cleaned)) >= 3:
                         notes.append(cleaned)
             flush_notes()
 
