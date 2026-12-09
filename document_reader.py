@@ -603,7 +603,11 @@ def parse_schedule_grid(words, today=None, report=None):
     for number, content in region_content.items():
         heights = sorted(w[3] - w[1] for w in content) or [10.0]
         median_height = heights[len(heights) // 2]
-        tolerance = max(4.0, 0.5 * median_height)
+        # OCR boxes for letters and digits on the same printed baseline often have
+        # different top coordinates. A half-character tolerance split valid
+        # assignments. Use a near-character-height tolerance while keeping
+        # vertically stacked shifts separate.
+        tolerance = max(6.0, 0.9 * median_height)
         by_column = {}
         for word in content:
             column = column_of((word[0] + word[2]) / 2)
@@ -1216,6 +1220,7 @@ def ocr_schedule_grid(gray, language):
     debug = ['Photo schedule reading log (FamilyCalendarConverter)', f'image size: {gray.size[0]}x{gray.size[1]}']
     sample = ''
     best = None
+    best_score = (-1, -1)
     counts = []
     for scale in (1.0, 1.6):
         base = gray if scale == 1.0 else gray.resize(
@@ -1238,11 +1243,17 @@ def ocr_schedule_grid(gray, language):
                 debug.append(f'{label}: {len(words)} words; ' +
                              (f'{len(lines)} entries' if lines else 'no entries - ' + '; '.join(report)))
                 counts.append(len(lines) if lines else 0)
-                if lines and (best is None or len(lines) > len(best)):
-                    best = lines
-                if best and (len(best) >= 40 or (len(best) >= 10 and counts.count(len(best)) >= 2)):
-                    write_ocr_debug(debug + ['', 'First words of the last attempt:', sample])
-                    return best
+                # Two low-resolution OCR passes can agree on the same incomplete
+                # set of shifts. Compare every scale/segmentation candidate and
+                # rank by timed shifts, not by notes or total line count.
+                timed_count = sum(
+                    1 for line in (lines or [])
+                    if len(line.split(' | ')) >= 4 and parse_time_range(line.split(' | ')[2])[0] is not None
+                )
+                score = (timed_count, len(lines or []))
+                if lines and score > best_score:
+                    best, best_score = lines, score
+    debug.append(f'best candidate: {best_score[0]} timed shifts; {best_score[1]} total entries')
     write_ocr_debug(debug + ['', 'First words of the last attempt:', sample])
     return best
 
