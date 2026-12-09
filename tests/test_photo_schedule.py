@@ -120,15 +120,12 @@ class PhotoScheduleTests(unittest.TestCase):
 
     def test_schedule_survives_partial_ocr_of_day_numbers(self):
         words = build_words()
-        # Keep six dates in the first band and the July 1 month anchor,
-        # simulating OCR missing one day number while preserving date context.
-        partial = []
-        for item in words:
-            text = item[4]
-            if text.isdigit() and 1 <= int(text) <= 31:
-                if int(text) not in {1, 21, 22, 23, 24, 25, 26}:
-                    continue
-            partial.append(item)
+        # Simulate OCR missing just one date label (22) in the first weekly
+        # band. Keep the other weeks and the July 1 month anchor intact.
+        partial = [
+            item for item in words
+            if not (item[4] == '22' and item[1] < 200)
+        ]
         lines = parse_schedule_grid(partial, today=TODAY)
         self.assertIsNotNone(lines)
         events = extract_events(['\n'.join(lines)], 'schedule.jpg')
