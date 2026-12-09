@@ -494,35 +494,39 @@ def parse_schedule_grid(words, today=None, report=None):
         return fail(f'no weekday header band with 4 or more days (weekday words seen: {len(heads)})')
     bands.sort(key=lambda c: c[0][0][1])
 
-    points = [(index, (word[0] + word[2]) / 2) for band in bands for word, index in band]
-    mean_i = sum(p[0] for p in points) / len(points)
-    mean_x = sum(p[1] for p in points) / len(points)
-    spread = sum((p[0] - mean_i) ** 2 for p in points)
-    if spread == 0:
-        return fail('weekday columns could not be measured')
-    pitch = sum((p[0] - mean_i) * (p[1] - mean_x) for p in points) / spread
-    first_center = mean_x - mean_i * pitch
-    if pitch <= 0:
-        return fail('weekday columns run the wrong way')
+    # Each repeated weekday header is its own coordinate system. A single
+    # global fit drifts when the photographed sheet has uneven columns or
+    # perspective distortion, silently dropping otherwise-readable shifts.
+    band_columns = {}
+    for band_number, band in enumerate(bands):
+        centers = {}
+        for word, weekday in band:
+            centers.setdefault(weekday, []).append((word[0] + word[2]) / 2)
+        centers = {weekday: statistics.median(xs) for weekday, xs in centers.items()}
+        ordered_centers = sorted(centers.items(), key=lambda item: item[1])
+        gaps = [b[1] - a[1] for a, b in zip(ordered_centers, ordered_centers[1:])
+                if b[1] > a[1]]
+        if len(ordered_centers) < 4 or not gaps:
+            continue
+        pitch = statistics.median(gaps)
 
-    def column_of(x):
-        index = int((x - (first_center - pitch / 2)) // pitch)
-        return index if 0 <= index < 7 else None
+        def local_column(x, centers=centers, pitch=pitch):
+            weekday, center = min(centers.items(), key=lambda item: abs(item[1] - x))
+            return weekday if abs(center - x) <= pitch * 0.72 else None
+
+        band_columns[band_number] = local_column
+
+    if not band_columns:
+        return fail('weekday columns could not be measured from repeated headers')
 
     band_words = {id(word) for band in bands for word, _ in band}
-    regions = []
-    for number, band in enumerate(bands):
-        band_top = min(w[1] for w, _ in band)
-        band_bottom = max(w[3] for w, _ in band)
-        limit = bands[number + 1][0][0][1] if number + 1 < len(bands) else max(w[3] for w in words) + 1
-        regions.append((band_bottom, limit, band_bottom - band_top))
-
+    
     sequence = []
     cells = {}
     region_content = {}
     for number, (top, limit, band_height) in enumerate(regions):
         inside = [w for w in words if top - 2 <= w[1] < limit - 2 and id(w) not in band_words
-                  and column_of((w[0] + w[2]) / 2) is not None]
+                  and band_columns[number]((w[0] + w[2]) / 2) is not None]
         numbers = [w for w in inside if w[4].isdigit() and 1 <= int(w[4]) <= 31 and w[1] - top < 2.5 * band_height]
         if len(numbers) < 4:
             continue
@@ -538,7 +542,7 @@ def parse_schedule_grid(words, today=None, report=None):
                 if following:
                     labels[id(min(following, key=lambda d: d[0]))] = month
         for word in date_row:
-            column = column_of((word[0] + word[2]) / 2)
+            column = band_columns[number]((word[0] + word[2]) / 2)
             if (number, column) in cells:
                 continue
             cells[(number, column)] = len(sequence)
@@ -610,7 +614,7 @@ def parse_schedule_grid(words, today=None, report=None):
         tolerance = max(6.0, 0.9 * median_height)
         by_column = {}
         for word in content:
-            column = column_of((word[0] + word[2]) / 2)
+            column = band_columns[number]((word[0] + word[2]) / 2)
             if (number, column) in day_of:
                 by_column.setdefault(column, []).append(word)
         for column, column_words in by_column.items():
