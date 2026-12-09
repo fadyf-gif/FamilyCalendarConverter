@@ -5,11 +5,13 @@ import unittest
 from datetime import date, time
 from pathlib import Path
 
+from PIL import Image, ImageDraw
+
 from openpyxl import Workbook
 from docx import Document
 
 from app.extraction.date_parser import parse_date, parse_time_range
-from app.extraction.document_reader import read_document
+from app.extraction.document_reader import read_document, parse_horizontal_weekly_agenda
 from app.extraction.event_extractor import extract_events
 from app.extraction.duplicates import find_duplicates
 from app.export.ics_exporter import export_ics
@@ -72,6 +74,43 @@ Child 2 routine dental cleaning
         self.assertEqual(events[2].title, "Dentist Appointment")
         self.assertEqual(events[2].start_time, time(10, 30))
         self.assertEqual(events[2].end_time, time(11, 15))
+
+
+    def test_horizontal_weekly_agenda_extracts_separate_timed_cards(self):
+        image = Image.new("RGB", (1500, 900), "white")
+        draw = ImageDraw.Draw(image)
+        # Seven pastel appointment cards, aligned to the hourly grid.
+        draw.rectangle((70, 214, 230, 274), fill=(205, 225, 250))
+        draw.rectangle((270, 274, 430, 334), fill=(215, 240, 205))
+        words = [(10, 10, 260, 30, "Dec 8 - Dec 14, 2025")]
+        weekdays = ["Mon,", "Tue,", "Wed,", "Thu,", "Fri,", "Sat,", "Sun,"]
+        for index, name in enumerate(weekdays):
+            center = 150 + index * 200
+            words.append((center - 25, 100, center + 25, 118, name))
+        words.extend([
+            (5, 216, 35, 232, "8AM"),
+            (5, 276, 35, 292, "9AM"),
+            (5, 336, 45, 352, "10AM"),
+            (100, 230, 170, 244, "Workout"),
+            (100, 248, 190, 262, "(Home Gym)"),
+            (300, 290, 375, 304, "Team Sync"),
+            (300, 308, 375, 322, "(Online)"),
+        ])
+
+        lines = parse_horizontal_weekly_agenda(words, image)
+        self.assertIsNotNone(lines)
+        self.assertEqual(len(lines), 2)
+        first = lines[0].split(" | ")
+        second = lines[1].split(" | ")
+        self.assertEqual(first[0], "Workout")
+        self.assertEqual(first[1], "December 8, 2025")
+        self.assertEqual(first[2], "8:00 AM")
+        self.assertEqual(first[3], "9:00 AM")
+        self.assertEqual(first[4], "Home Gym")
+        self.assertEqual(second[0], "Team Sync")
+        self.assertEqual(second[1], "December 9, 2025")
+        self.assertEqual(second[2], "9:00 AM")
+        self.assertEqual(second[3], "10:00 AM")
 
     def test_excel_header_is_not_imported_and_columns_are_mapped(self):
         with tempfile.TemporaryDirectory() as folder:
