@@ -27,7 +27,7 @@ jobs:
       - name: Add the text reader and libraries
         run: |
           pip install rapidocr==3.10.1 onnxruntime
-          npm install --prefix "$RUNNER_TEMP/web" onnxruntime-web@1.20.1 pdfjs-dist@4.10.38
+          npm install --prefix "$RUNNER_TEMP/web" onnxruntime-web@1.20.1 pdfjs-dist@4.10.38 pyodide@0.27.7 tesseract.js@5.1.1 tesseract.js-core@5.1.1 @tesseract.js-data/eng@1.0.0 xlsx@0.18.5
           python android/prepare.py "$RUNNER_TEMP/web/node_modules"
       - name: Build the APK
         working-directory: android
