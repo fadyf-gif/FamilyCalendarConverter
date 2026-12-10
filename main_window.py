@@ -3,12 +3,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QThread, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFileDialog,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -121,8 +122,10 @@ class MainWindow(QMainWindow):
         brand_copy_layout.addWidget(app_subtitle)
         header_layout.addWidget(brand_mark)
         header_layout.addWidget(brand_copy, 1)
-        header_layout.addWidget(QLabel("Your family's schedule,\none clear calendar."), 0,
-                                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        banner_note = QLabel("Your family's schedule,\none clear calendar.")
+        banner_note.setObjectName("bannerNote")
+        banner_note.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        header_layout.addWidget(banner_note)
         shell_layout.addWidget(header)
 
         tabs = QTabWidget()
@@ -133,9 +136,28 @@ class MainWindow(QMainWindow):
         tabs.addTab(self.build_review_page(), "  Review Events")
         tabs.addTab(self.build_export_page(), "  Export Calendar")
         tabs.addTab(self.build_settings_page(), "  Settings")
+        tabs.currentChanged.connect(self.animate_tab_change)
         shell_layout.addWidget(tabs, 1)
         self.setCentralWidget(shell)
 
+
+    def animate_tab_change(self, index: int) -> None:
+        """Apply a short, non-blocking fade to the newly selected workspace page."""
+        tabs = self.sender()
+        if not isinstance(tabs, QTabWidget) or index < 0:
+            return
+        page = tabs.widget(index)
+        effect = QGraphicsOpacityEffect(page)
+        page.setGraphicsEffect(effect)
+        effect.setOpacity(0.82)
+        animation = QPropertyAnimation(effect, b"opacity", self)
+        animation.setDuration(150)
+        animation.setStartValue(0.82)
+        animation.setEndValue(1.0)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        animation.finished.connect(lambda p=page: p.setGraphicsEffect(None))
+        self._page_animation = animation
+        animation.start()
 
     @staticmethod
     def premium_stylesheet() -> str:
@@ -178,6 +200,11 @@ class MainWindow(QMainWindow):
             }
             #appSubtitle {
                 color: #d7dfeb;
+                font-size: 10pt;
+                font-weight: 600;
+            }
+            #bannerNote {
+                color: #f4ead6;
                 font-size: 10pt;
                 font-weight: 600;
             }
