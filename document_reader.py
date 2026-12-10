@@ -16,13 +16,13 @@ import fitz
 import pandas as pd
 import pytesseract
 from docx import Document
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageSequence
 
 from app.extraction.date_parser import MONTHS, parse_date, parse_time_range
 from app.extraction.grid_extractor import read_schedule_grid
 from app.resources import get_bundled_tesseract_path, get_bundled_tessdata_directory
 
-SUPPORTED_EXTENSIONS = {'.pdf', '.docx', '.xlsx', '.xls', '.csv', '.jpg', '.jpeg', '.png'}
+SUPPORTED_EXTENSIONS = {'.pdf', '.docx', '.xlsx', '.xls', '.csv', '.jpg', '.jpeg', '.png', '.tif', '.tiff'}
 
 WEEKDAY_PREFIXES = {'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'}
 MONTH_YEAR = re.compile(
@@ -1532,7 +1532,10 @@ def ocr_image(image, language, staff_names=()):
 
 def read_image(path: Path, ocr_language: str, staff_names: tuple = ()) -> str:
     with Image.open(path) as image:
-        text = ocr_image(image, ocr_language, staff_names)
+        # A TIFF may hold several pages.
+        text = '\n'.join(ocr_image(frame.convert('RGB') if image.format == 'TIFF' else frame,
+                                   ocr_language, staff_names)
+                         for frame in ImageSequence.Iterator(image))
     if not text.strip():
         raise ValueError(f'OCR could not read any text from {path.name}. Try a sharper image or larger text.')
     return text
