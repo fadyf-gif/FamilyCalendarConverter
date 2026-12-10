@@ -41,11 +41,14 @@ jobs:
           move_file "document_reader.py" "app/extraction/document_reader.py"
           move_file "event_extractor.py" "app/extraction/event_extractor.py"
           move_file "duplicates.py" "app/extraction/duplicates.py"
+          move_file "grid_extractor.py" "app/extraction/grid_extractor.py"
           move_file "csv_exporter.py" "app/export/csv_exporter.py"
           move_file "ics_exporter.py" "app/export/ics_exporter.py"
           move_file "main_window.py" "app/ui/main_window.py"
           move_file "test_calendar_converter.py" "tests/test_calendar_converter.py"
           move_file "app.ico" "app/resources/app.ico"
+          move_file "sample_calendar.py" "tests/sample_calendar.py"
+          move_file "test_cell_grid.py" "tests/test_cell_grid.py"
 
           rm -f __init__.py "__init__ (1).py" "__init__ (2).py" "__init__ (3).py" "__init__ (4).py" "__init__ (5).py"
 
@@ -187,9 +190,19 @@ jobs:
           Stop-Process -Id $process.Id -Force
           Write-Host "Application remained running for 10 seconds; startup smoke test passed."
 
+      - name: Self-test the packaged OCR on a sample schedule
+        shell: pwsh
+        run: |
+          python -m tests.sample_calendar sample.png
+          $p = Start-Process "dist\FamilyCalendarConverter\FamilyCalendarConverter.exe" -ArgumentList "--self-test","sample.png","report.txt" -Wait -PassThru
+          Get-Content report.txt
+          if ($p.ExitCode -ne 0) { throw "Packaged OCR self-test failed." }
+
       - name: Create Microsoft Store MSIX package
         shell: pwsh
         run: |
+          $script = ".github/scripts/package-msix.ps1"
+          (Get-Content $script) -replace 'Version="1\.0\.0\.0"', 'Version="1.1.0.0"' | Set-Content $script
           & .github/scripts/package-msix.ps1
           if ($LASTEXITCODE -ne 0) { throw "MSIX packaging script failed." }
 
