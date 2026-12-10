@@ -92,34 +92,47 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(self.premium_stylesheet())
 
         shell = QWidget()
+        shell.setObjectName("appShell")
         shell_layout = QVBoxLayout(shell)
-        shell_layout.setContentsMargins(28, 22, 28, 14)
-        shell_layout.setSpacing(18)
+        shell_layout.setContentsMargins(22, 18, 22, 14)
+        shell_layout.setSpacing(14)
 
         header = QWidget()
-        header.setObjectName("appHeader")
-        header_layout = QVBoxLayout(header)
-        header_layout.setContentsMargins(4, 2, 4, 10)
-        header_layout.setSpacing(5)
+        header.setObjectName("brandBanner")
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(22, 16, 24, 16)
+        header_layout.setSpacing(16)
 
-        eyebrow = QLabel("FAMILY  /  CALENDAR STUDIO")
+        brand_mark = QLabel("FC")
+        brand_mark.setObjectName("brandMark")
+        brand_mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        brand_copy = QWidget()
+        brand_copy_layout = QVBoxLayout(brand_copy)
+        brand_copy_layout.setContentsMargins(0, 0, 0, 0)
+        brand_copy_layout.setSpacing(3)
+        eyebrow = QLabel("FAMILY CALENDAR STUDIO")
         eyebrow.setObjectName("eyebrow")
         app_title = QLabel("Family Calendar Converter")
         app_title.setObjectName("appTitle")
-        app_subtitle = QLabel("Turn schedules and school documents into calendars you can use.")
+        app_subtitle = QLabel("Convert. Review. Stay Organized.")
         app_subtitle.setObjectName("appSubtitle")
-        header_layout.addWidget(eyebrow)
-        header_layout.addWidget(app_title)
-        header_layout.addWidget(app_subtitle)
+        brand_copy_layout.addWidget(eyebrow)
+        brand_copy_layout.addWidget(app_title)
+        brand_copy_layout.addWidget(app_subtitle)
+        header_layout.addWidget(brand_mark)
+        header_layout.addWidget(brand_copy, 1)
+        header_layout.addWidget(QLabel("Your family's schedule,\none clear calendar."), 0,
+                                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         shell_layout.addWidget(header)
 
         tabs = QTabWidget()
         tabs.setObjectName("mainTabs")
         tabs.setDocumentMode(True)
-        tabs.addTab(self.build_upload_page(), "01  UPLOAD")
-        tabs.addTab(self.build_review_page(), "02  REVIEW EVENTS")
-        tabs.addTab(self.build_export_page(), "03  EXPORT")
-        tabs.addTab(self.build_settings_page(), "04  SETTINGS")
+        tabs.setTabPosition(QTabWidget.TabPosition.West)
+        tabs.addTab(self.build_upload_page(), "  Overview")
+        tabs.addTab(self.build_review_page(), "  Review Events")
+        tabs.addTab(self.build_export_page(), "  Export Calendar")
+        tabs.addTab(self.build_settings_page(), "  Settings")
         shell_layout.addWidget(tabs, 1)
         self.setCentralWidget(shell)
 
@@ -128,166 +141,185 @@ class MainWindow(QMainWindow):
     def premium_stylesheet() -> str:
         return """
             QMainWindow, QWidget {
-                background: #0b1019;
-                color: #eaf1fb;
+                background: #f4f5f7;
+                color: #253246;
                 font-family: "Segoe UI";
                 font-size: 10pt;
             }
-            #appHeader {
-                background: transparent;
-                border: none;
+            #appShell { background: #f4f5f7; }
+            #brandBanner {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                    stop:0 #17283f, stop:0.72 #243d5b, stop:1 #354b61);
+                border: 1px solid #405873;
+                border-radius: 15px;
+            }
+            #brandMark {
+                background: #d8b879;
+                color: #17283f;
+                border: 2px solid #f0dfb8;
+                border-radius: 24px;
+                min-width: 48px;
+                max-width: 48px;
+                min-height: 48px;
+                max-height: 48px;
+                font-size: 15pt;
+                font-weight: 800;
             }
             #eyebrow {
-                color: #70aefc;
-                font-size: 9pt;
-                font-weight: 700;
+                color: #e0c58e;
+                font-size: 8pt;
+                font-weight: 800;
                 letter-spacing: 2px;
             }
             #appTitle {
-                color: #f4f7fc;
-                font-size: 25pt;
-                font-weight: 650;
+                color: #fffaf0;
+                font-size: 21pt;
+                font-weight: 700;
             }
             #appSubtitle {
-                color: #91a2b8;
+                color: #d7dfeb;
                 font-size: 10pt;
+                font-weight: 600;
             }
             QTabWidget::pane {
-                background: #111a27;
-                border: 1px solid #26364a;
-                border-radius: 13px;
-                top: -1px;
+                background: #ffffff;
+                border: 1px solid #e0e4ea;
+                border-radius: 14px;
+                left: -1px;
             }
             QTabBar::tab {
                 background: transparent;
-                color: #8fa2ba;
-                padding: 13px 20px;
-                margin-right: 7px;
+                color: #637187;
+                text-align: left;
+                min-width: 150px;
+                padding: 16px 18px;
+                margin: 4px 8px 4px 0;
                 border: 0;
-                border-bottom: 3px solid transparent;
-                font-size: 9pt;
-                font-weight: 700;
-            }
-            QTabBar::tab:selected {
-                color: #f4f8ff;
-                border-bottom: 3px solid #4c9cff;
-            }
-            QTabBar::tab:hover:!selected {
-                color: #c8d8ec;
-                background: #152235;
-            }
-            QLabel {
-                color: #dce6f3;
-            }
-            QLabel[heading="true"] {
-                color: #f4f7fc;
-                font-size: 17pt;
+                border-left: 3px solid transparent;
+                border-radius: 8px;
+                font-size: 10pt;
                 font-weight: 650;
             }
+            QTabBar::tab:selected {
+                background: #eaf1f8;
+                color: #1e4268;
+                border-left: 3px solid #c49b55;
+            }
+            QTabBar::tab:hover:!selected {
+                background: #edf0f4;
+                color: #263d59;
+            }
+            QLabel { color: #344256; }
+            QLabel[heading="true"] {
+                color: #1d2e43;
+                font-size: 17pt;
+                font-weight: 700;
+            }
             QLineEdit, QComboBox {
-                background: #0c1420;
-                color: #eaf1fb;
-                border: 1px solid #30435c;
+                background: #ffffff;
+                color: #253246;
+                border: 1px solid #cfd6df;
                 border-radius: 7px;
                 padding: 9px 11px;
-                selection-background-color: #2867b7;
+                selection-background-color: #2c6598;
             }
             QLineEdit:focus, QComboBox:focus {
-                border: 1px solid #5aa5ff;
+                border: 1px solid #5785b0;
             }
             QComboBox QAbstractItemView {
-                background: #111d2c;
-                color: #eaf1fb;
-                selection-background-color: #245b9e;
-                border: 1px solid #30435c;
+                background: #ffffff;
+                color: #253246;
+                selection-background-color: #e5eef7;
+                border: 1px solid #cfd6df;
             }
             QPushButton {
-                background: #1a293b;
-                color: #dce9f8;
-                border: 1px solid #344a64;
+                background: #f4f6f8;
+                color: #344256;
+                border: 1px solid #d2d9e2;
                 border-radius: 8px;
                 padding: 9px 15px;
-                font-weight: 600;
+                font-weight: 650;
             }
             QPushButton:hover {
-                background: #233a55;
-                border-color: #527ba8;
+                background: #e9eff5;
+                border-color: #aabaca;
             }
-            QPushButton:pressed {
-                background: #142236;
-            }
+            QPushButton:pressed { background: #dce6ef; }
             QPushButton#primaryButton {
-                background: #2878d5;
+                background: #245b87;
                 color: white;
-                border: 1px solid #438fe7;
+                border: 1px solid #245b87;
                 padding: 10px 20px;
-                font-weight: 700;
+                font-weight: 750;
             }
             QPushButton#primaryButton:hover {
-                background: #368ce9;
+                background: #316f9f;
+                border-color: #316f9f;
             }
-            QCheckBox {
-                color: #c7d5e6;
-                spacing: 8px;
-            }
+            QCheckBox { color: #43536a; spacing: 8px; }
             QTableWidget {
-                background: #0e1723;
-                alternate-background-color: #121e2c;
-                color: #e4edf8;
-                gridline-color: #26374b;
-                border: 1px solid #2a3b50;
+                background: #ffffff;
+                alternate-background-color: #f6f8fa;
+                color: #29384c;
+                gridline-color: #e6eaf0;
+                border: 1px solid #dfe4ea;
                 border-radius: 9px;
-                selection-background-color: #214d7b;
-                selection-color: white;
+                selection-background-color: #dce9f5;
+                selection-color: #1e344b;
             }
             QHeaderView::section {
-                background: #19283a;
-                color: #a9bfd8;
+                background: #eef2f6;
+                color: #45566d;
                 border: 0;
-                border-bottom: 1px solid #30445c;
+                border-bottom: 1px solid #d9e0e8;
                 padding: 10px 8px;
-                font-weight: 700;
+                font-weight: 750;
             }
-            QTableWidget::item {
-                padding: 6px;
-            }
+            QTableWidget::item { padding: 6px; }
             QStatusBar {
-                background: #0b1019;
-                color: #8fa3ba;
-                border-top: 1px solid #26364a;
+                background: #f4f5f7;
+                color: #66758a;
+                border-top: 1px solid #e0e4ea;
             }
             QScrollBar:vertical {
-                background: #101a27;
+                background: #f4f5f7;
                 width: 11px;
                 margin: 2px;
             }
             QScrollBar::handle:vertical {
-                background: #344a63;
+                background: #c4ccd6;
                 min-height: 28px;
                 border-radius: 5px;
             }
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
                 height: 0;
             }
-            QMessageBox {
-                background: #111a27;
-            }
+            QMessageBox { background: #ffffff; }
         """
 
     def build_upload_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
 
-        heading = QLabel("Add school calendars, schedules, and family documents")
-        heading.setStyleSheet("font-size: 20px; font-weight: 600;")
+        heading = QLabel("Bring your family's schedules together")
+        heading.setStyleSheet("font-size: 21px; font-weight: 700; color: #20364f;")
         layout.addWidget(heading)
 
         explanation = QLabel(
-            "Supported files: PDF, scanned PDF, DOCX, XLSX, XLS, CSV, JPG, and PNG.\n"
-            "Your documents stay on this computer."
+            "Add school calendars, work rosters, activity schedules, and other family documents. "
+            "Review extracted events before adding them to your calendar.\n"
+            "Files are processed locally on this computer."
         )
         explanation.setWordWrap(True)
+        explanation.setStyleSheet("color: #65748a; font-size: 10pt;")
         layout.addWidget(explanation)
+
+        formats = QLabel("SUPPORTED FORMATS   PDF  ·  DOCX  ·  XLSX  ·  XLS  ·  CSV  ·  JPG  ·  JPEG  ·  PNG")
+        formats.setStyleSheet(
+            "background: #f3f6f9; color: #52657b; border: 1px solid #e1e7ed; "
+            "border-radius: 7px; padding: 10px 12px; font-size: 9pt; font-weight: 650;"
+        )
+        layout.addWidget(formats)
 
         self.file_list = QTableWidget(0, 2)
         self.file_list.setHorizontalHeaderLabels(["Selected file", "Status"])
