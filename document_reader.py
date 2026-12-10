@@ -19,6 +19,7 @@ from docx import Document
 from PIL import Image, ImageOps
 
 from app.extraction.date_parser import MONTHS, parse_date, parse_time_range
+from app.extraction.grid_extractor import read_schedule_grid
 from app.resources import get_bundled_tesseract_path, get_bundled_tessdata_directory
 
 SUPPORTED_EXTENSIONS = {'.pdf', '.docx', '.xlsx', '.xls', '.csv', '.jpg', '.jpeg', '.png'}
@@ -58,20 +59,21 @@ def configure_tesseract(user_path: str = '') -> bool:
     return True
 
 
-def read_document(path: Path, tesseract_path: str = '', ocr_language: str = 'eng') -> DocumentReadResult:
+def read_document(path: Path, tesseract_path: str = '', ocr_language: str = 'eng',
+                  staff_names: tuple = ()) -> DocumentReadResult:
     configure_tesseract(tesseract_path)
     suffix = path.suffix.lower()
     if suffix not in SUPPORTED_EXTENSIONS:
         raise ValueError(f'Unsupported file type: {suffix}')
     if suffix == '.pdf':
-        return read_pdf(path, ocr_language)
+        return read_pdf(path, ocr_language, staff_names)
     if suffix == '.docx':
         return DocumentReadResult(read_docx(path))
     if suffix in {'.xlsx', '.xls'}:
         return DocumentReadResult(read_excel(path))
     if suffix == '.csv':
         return DocumentReadResult(read_csv(path))
-    return DocumentReadResult([read_image(path, ocr_language)], used_ocr=True)
+    return DocumentReadResult([read_image(path, ocr_language, staff_names)], used_ocr=True)
 
 
 def read_calendar_page(page):
@@ -84,7 +86,7 @@ def read_calendar_page(page):
         return None
 
 
-def read_pdf(path: Path, ocr_language: str) -> DocumentReadResult:
+def read_pdf(path: Path, ocr_language: str, staff_names: tuple = ()) -> DocumentReadResult:
     pages = []
     used_ocr = False
     with fitz.open(path) as document:
@@ -97,7 +99,7 @@ def read_pdf(path: Path, ocr_language: str) -> DocumentReadResult:
             if not text:
                 pixmap = page.get_pixmap(dpi=300, colorspace=fitz.csRGB, alpha=False)
                 with Image.frombytes('RGB', (pixmap.width, pixmap.height), pixmap.samples) as image:
-                    text = ocr_image(image, ocr_language)
+                    text = ocr_image(image, ocr_language, staff_names)
                 used_ocr = True
             pages.append(text)
     return DocumentReadResult(pages, used_ocr)
@@ -1402,7 +1404,65 @@ def ocr_schedule_grid(gray, language):
     return finish()
 
 
-def ocr_image(image, language):
+def flag_rare_times(records):
+    """Flag a rare time one digit from a very common one, e.g. 0500 for 0800."""
+    counts = Counter((r['start'], r['end']) for r in records)
+    for record in records:
+        mine = (record['start'], record['end'])
+        for other, count in counts.items():
+            differs = sum(a != b for a, b in zip(''.join(mine), ''.join(other)))
+            if differs == 1 and count >= 10 and count >= 8 * counts[mine]:
+                record['notes'] = record['notes'] + [f'rare time, check it is not {other[0]}-{other[1]}']
+                break
+
+
+def read_cell_grid(image, staff_names=()):
+    """Staff schedule with ruled day columns: read one cell line at a time.
+    Returns event lines, or None for every other kind of picture."""
+    grid = read_schedule_grid(image, staff_names)
+    if grid is None:
+        return None
+    shifts, notes = grid
+
+    # Repeated names repair one-off OCR slips (not needed with a staff list).
+    # Times are never rewritten: a rare time such as 0800-1630 is often real.
+    valid = [record for record in shifts if record['valid']]
+    if not staff_names:
+        before = [(record['start'], record['end'], record['notes']) for record in valid]
+        repair_shift_records(valid)
+        for record, (start, end, reasons) in zip(valid, before):
+            record['start'], record['end'] = start, end
+            record['notes'] = reasons + [n for n in record['notes'] if n.startswith('name ')]
+    flag_rare_times(valid)
+
+    def day_text(day):
+        return f'{calendar.month_name[day.month]} {day.day}, {day.year}'
+
+    found = []
+    for note in notes:
+        description = 'REVIEW: ' + '; '.join(note['notes']) + '.' if note['notes'] else note['text']
+        found.append((note['day'], 2, event_line(note['text'], day_text(note['day']), 'All day',
+                                                 description=description)))
+    for record in shifts:
+        title = f'Pharmacy Shift \u2013 {record["name"]}{record["tag"]}'
+        reasons = list(record['notes'])
+        if record['flag']:
+            reasons.append('marked with ** on the schedule')
+        start = clock_text(record['start']) if record['valid'] else ''
+        end = clock_text(record['end']) if record['valid'] else ''
+        description = ('REVIEW: ' + '; '.join(reasons) + '.' if reasons
+                       else f'{record["name"]}: {start}-{end}')
+        found.append((record['day'], 1, event_line(title, day_text(record['day']), start or 'All day', end,
+                                                   description=description)))
+    found.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in found]
+
+
+def ocr_image(image, language, staff_names=()):
+    grid_lines = read_cell_grid(image, staff_names)
+    if grid_lines:
+        return '\n'.join(grid_lines)
+
     gray = ImageOps.autocontrast(ImageOps.grayscale(ImageOps.exif_transpose(image)))
     factor = min(3.0, max(1.0, 3600 / max(gray.size)))
     if factor > 1:
@@ -1470,9 +1530,9 @@ def ocr_image(image, language):
     return normalize_photo_cards(max(variants, key=score))
 
 
-def read_image(path: Path, ocr_language: str) -> str:
+def read_image(path: Path, ocr_language: str, staff_names: tuple = ()) -> str:
     with Image.open(path) as image:
-        text = ocr_image(image, ocr_language)
+        text = ocr_image(image, ocr_language, staff_names)
     if not text.strip():
         raise ValueError(f'OCR could not read any text from {path.name}. Try a sharper image or larger text.')
     return text

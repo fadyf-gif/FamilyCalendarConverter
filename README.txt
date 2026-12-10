@@ -159,3 +159,10 @@ scanned pages.
 Always use the Review events screen before exporting. The application is
 designed to flag uncertain or ambiguous information instead of silently
 guessing.
+
+STAFF SCHEDULE PHOTOS (version 1.1)
+-----------------------------------
+Spreadsheet-style schedules with ruled Sunday-to-Saturday columns are read one
+cell at a time by an offline OCR model included in the application. At least one
+cell must show the month, such as "July 1". Before extracting, enter the staff
+names in Settings, separated by commas, and check entries marked REVIEW.

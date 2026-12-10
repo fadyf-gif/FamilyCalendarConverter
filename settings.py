@@ -15,6 +15,7 @@ DEFAULTS: dict[str, Any] = {
     "default_calendar_name": "Family",
     "tesseract_path": "",
     "ocr_language": "eng",
+    "staff_names": [],
     "categories": [
         "School",
         "Holidays",

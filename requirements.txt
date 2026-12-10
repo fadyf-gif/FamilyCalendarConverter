@@ -8,3 +8,6 @@ pytz>=2024.1
 Pillow>=10.3
 pytesseract>=0.3.10
 rapidfuzz>=3.8
+rapidocr==3.10.1
+onnxruntime>=1.20
+numpy>=1.26

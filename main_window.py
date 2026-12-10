@@ -55,6 +55,7 @@ class ExtractionWorker(QThread):
                     file_path,
                     self.settings.get("tesseract_path", ""),
                     self.settings.get("ocr_language", "eng"),
+                    tuple(self.settings.get("staff_names", [])),
                 )
 
                 self.progress.emit(
@@ -463,6 +464,10 @@ class MainWindow(QMainWindow):
             self.settings.get("preferred_date_format")
         )
 
+        self.staff_names = QLineEdit(", ".join(self.settings.get("staff_names", [])))
+        self.staff_names.setPlaceholderText(
+            "Names on your staff schedule, separated by commas (improves photo reading)"
+        )
         self.tesseract_path = QLineEdit(self.settings.get("tesseract_path", ""))
         self.tesseract_path.setPlaceholderText(
             "Leave blank to use the OCR included with this application"
@@ -938,6 +943,10 @@ class MainWindow(QMainWindow):
             self.tesseract_path.text().strip(),
         )
         self.settings.set("export_dir", self.export_dir_box.text().strip())
+        self.settings.set(
+            "staff_names",
+            [name.strip() for name in self.staff_names.text().split(",") if name.strip()],
+        )
 
         QMessageBox.information(
             self,
