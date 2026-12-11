@@ -1,0 +1,40 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - android.zip
+      - .github/workflows/build-android.yml
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+      - name: Unpack the Android project
+        run: unzip -q android.zip -d android
+      - name: Add the text reader and libraries
+        run: |
+          pip install rapidocr==3.10.1 onnxruntime
+          npm install --prefix "$RUNNER_TEMP/web" onnxruntime-web@1.20.1 pdfjs-dist@4.10.38 pyodide@0.27.7 tesseract.js@5.1.1 tesseract.js-core@5.1.1 @tesseract.js-data/eng@1.0.0 xlsx@0.18.5
+          python android/prepare.py "$RUNNER_TEMP/web/node_modules"
+      - name: Build the APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon
+      - name: Name the APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk FamilyCalendarConverter.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FamilyCalendarConverter-apk
+          path: FamilyCalendarConverter.apk
