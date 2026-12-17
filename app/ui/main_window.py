@@ -3,8 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import Qt, QThread, QUrl, Signal
+from PySide6.QtGui import QBrush, QColor, QDesktopServices, QIcon
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -27,7 +27,7 @@ from app.models import EventCategory, ExtractedEvent
 from app.resources import get_resource_path
 from app.settings import AppSettings, EXPORT_DIR
 from app.extraction.date_parser import parse_date, parse_time
-from app.extraction.document_reader import read_document
+from app.extraction.document_reader import SUPPORTED_EXTENSIONS, read_document
 from app.extraction.event_extractor import extract_events
 from app.extraction.duplicates import find_duplicates
 from app.export.ics_exporter import export_ics
@@ -35,7 +35,7 @@ from app.export.csv_exporter import export_csv
 
 
 class ExtractionWorker(QThread):
-    finished = Signal(list)
+    finished = Signal(list, list)
     failed = Signal(str)
     progress = Signal(str)
 
@@ -45,10 +45,11 @@ class ExtractionWorker(QThread):
         self.settings = settings
 
     def run(self) -> None:
-        try:
-            events: list[ExtractedEvent] = []
+        events: list[ExtractedEvent] = []
+        problems: list[str] = []
 
-            for file_path in self.files:
+        for file_path in self.files:
+            try:
                 self.progress.emit(f"Reading {file_path.name}...")
 
                 result = read_document(
@@ -69,11 +70,63 @@ class ExtractionWorker(QThread):
                         self.settings.get("preferred_date_format", "auto"),
                     )
                 )
+            except Exception as error:  # one bad file must not lose the others
+                problems.append(f"{file_path.name}: {friendly_error(error)}")
 
-            self.finished.emit(events)
+        self.finished.emit(events, problems)
 
-        except Exception as error:
-            self.failed.emit(str(error))
+
+def friendly_error(error: Exception) -> str:
+    """A message a non-programmer can act on."""
+    if isinstance(error, FileNotFoundError):
+        return "the file was moved or deleted."
+    if isinstance(error, PermissionError):
+        return "the file is open in another program or you do not have access to it. Close it and try again."
+    text = str(error).strip()
+    lowered = text.lower()
+    if "password" in lowered or "encrypted" in lowered:
+        return "the file is password-protected. Save an unprotected copy and try again."
+    if "zip" in lowered or ("not a" in lowered and "file" in lowered):
+        return "the file looks damaged or is not really the type its name says."
+    return text or error.__class__.__name__
+
+
+def confidence_label(value: float) -> str:
+    if value >= 0.8:
+        return f"High ({value:.0%})"
+    if value >= 0.6:
+        return f"Medium ({value:.0%})"
+    return f"Low ({value:.0%})"
+
+
+class FileDropTable(QTableWidget):
+    """The file list also accepts files dragged in from Explorer."""
+
+    files_dropped = Signal(list)
+
+    def __init__(self, *args) -> None:
+        super().__init__(*args)
+        self.setAcceptDrops(True)
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802 (Qt name)
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            super().dragMoveEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        if not event.mimeData().hasUrls():
+            super().dropEvent(event)
+            return
+        paths = [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
+        event.acceptProposedAction()
+        self.files_dropped.emit(paths)
 
 
 class MainWindow(QMainWindow):
@@ -283,13 +336,14 @@ class MainWindow(QMainWindow):
         layout.addWidget(heading)
 
         explanation = QLabel(
-            "Supported files: PDF, scanned PDF, DOCX, XLSX, XLS, CSV, JPG, and PNG.\n"
-            "Your documents stay on this computer."
+            "Supported files: PDF, scanned PDF, DOCX, XLSX, XLS, CSV, JPG, PNG, and TIFF.\n"
+            "Drag files onto the list below or use Add files. Your documents stay on this computer."
         )
         explanation.setWordWrap(True)
         layout.addWidget(explanation)
 
-        self.file_list = QTableWidget(0, 2)
+        self.file_list = FileDropTable(0, 2)
+        self.file_list.files_dropped.connect(self.add_files)
         self.file_list.setHorizontalHeaderLabels(["Selected file", "Status"])
         self.file_list.horizontalHeader().setStretchLastSection(True)
         self.file_list.setColumnWidth(0, 760)
@@ -343,11 +397,12 @@ class MainWindow(QMainWindow):
         controls.addWidget(self.review_filter)
         layout.addLayout(controls)
 
-        self.event_table = QTableWidget(0, 10)
+        self.event_table = QTableWidget(0, 12)
         self.event_table.setHorizontalHeaderLabels(
             [
                 "Approved", "Title", "Start date", "End date", "Start time",
                 "End time", "All day", "Location", "Category", "Warnings",
+                "Confidence", "Calendar",
             ]
         )
         self.event_table.horizontalHeader().setStretchLastSection(True)
@@ -410,24 +465,27 @@ class MainWindow(QMainWindow):
         layout.addWidget(heading)
 
         self.calendar_selector = QComboBox()
-        self.calendar_selector.addItem("One combined calendar", "combined")
-
-        for calendar in self.settings.get("calendars", []):
-            self.calendar_selector.addItem(calendar["name"], calendar["name"])
-
-        self.calendar_selector.addItem(
-            "Separate file for each calendar",
-            "separate",
-        )
+        self.refresh_calendar_selector()
 
         self.export_filtered = QCheckBox(
             "Export only events matching the current Review filters"
         )
         self.export_filtered.setChecked(True)
 
+        self.combine_weekly = QCheckBox(
+            "Combine events that repeat every week into one repeating event"
+        )
+        self.combine_weekly.setToolTip(
+            "Four or more identical events exactly a week apart become one weekly event. "
+            "They look the same in your calendar and are easier to change later."
+        )
+        self.combine_weekly.setChecked(bool(self.settings.get("combine_weekly", True)))
+        self.combine_weekly.toggled.connect(lambda on: self.settings.set("combine_weekly", on))
+
         layout.addWidget(QLabel("Calendar output:"))
         layout.addWidget(self.calendar_selector)
         layout.addWidget(self.export_filtered)
+        layout.addWidget(self.combine_weekly)
 
         export_ics = QPushButton("Export .ics calendar")
         export_ics.setObjectName("primaryButton")
@@ -435,8 +493,12 @@ class MainWindow(QMainWindow):
         export_ics.clicked.connect(self.export_calendar)
         export_csv.clicked.connect(self.export_backup)
 
+        open_folder = QPushButton("Open export folder")
+        open_folder.clicked.connect(self.open_export_folder)
+
         layout.addWidget(export_ics)
         layout.addWidget(export_csv)
+        layout.addWidget(open_folder)
         layout.addStretch()
 
         return page
@@ -483,6 +545,12 @@ class MainWindow(QMainWindow):
         export_dir_row.addWidget(self.export_dir_box, 1)
         export_dir_row.addWidget(browse_export_dir)
 
+        self.calendar_list = QLineEdit(", ".join(self.calendar_names_from_settings()))
+        self.calendar_list.setPlaceholderText("Calendars you sort events into, separated by commas")
+        self.default_calendar = QLineEdit(self.settings.get("default_calendar_name", "Family"))
+
+        layout.addWidget(QLabel("Staff names on your schedules, separated by commas"))
+        layout.addWidget(self.staff_names)
         layout.addWidget(QLabel("Default timezone"))
         layout.addWidget(self.timezone_box)
         layout.addWidget(QLabel("Preferred numeric date format"))
@@ -491,6 +559,10 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.tesseract_path)
         layout.addWidget(QLabel("Folder for generated .ics and .csv files"))
         layout.addLayout(export_dir_row)
+        layout.addWidget(QLabel("Calendars (type a name in an event's Calendar column to use it)"))
+        layout.addWidget(self.calendar_list)
+        layout.addWidget(QLabel("Calendar for new events"))
+        layout.addWidget(self.default_calendar)
 
         save = QPushButton("Save settings")
         save.clicked.connect(self.save_settings)
@@ -498,6 +570,12 @@ class MainWindow(QMainWindow):
         layout.addStretch()
 
         return page
+
+    def calendar_names_from_settings(self) -> list[str]:
+        return [
+            calendar["name"] if isinstance(calendar, dict) else str(calendar)
+            for calendar in self.settings.get("calendars", [])
+        ]
 
     def choose_export_directory(self) -> None:
         folder = QFileDialog.getExistingDirectory(
@@ -509,18 +587,46 @@ class MainWindow(QMainWindow):
             self.export_dir_box.setText(folder)
 
     def choose_files(self) -> None:
+        patterns = " ".join(f"*{suffix}" for suffix in sorted(SUPPORTED_EXTENSIONS))
         files, _ = QFileDialog.getOpenFileNames(
             self,
             "Select calendar documents",
-            "",
-            "Calendar documents (*.pdf *.docx *.xlsx *.xls *.csv *.jpg *.jpeg *.png)",
+            self.settings.get("last_open_dir", ""),
+            f"Calendar documents ({patterns})",
         )
+        if files:
+            self.settings.set("last_open_dir", str(Path(files[0]).parent))
+        self.add_files(files)
 
-        for file_name in files:
+    def add_files(self, file_names: list[str]) -> None:
+        existing = {
+            self.file_list.item(row, 0).text()
+            for row in range(self.file_list.rowCount())
+        }
+        skipped: list[str] = []
+
+        for file_name in file_names:
+            path = Path(file_name)
+            if path.is_dir():
+                skipped.append(f"{path.name} (folder)")
+                continue
+            if path.suffix.lower() not in SUPPORTED_EXTENSIONS:
+                skipped.append(path.name)
+                continue
+            if file_name in existing:
+                continue
+            existing.add(file_name)
             row = self.file_list.rowCount()
             self.file_list.insertRow(row)
             self.file_list.setItem(row, 0, QTableWidgetItem(file_name))
             self.file_list.setItem(row, 1, QTableWidgetItem("Ready"))
+
+        if skipped:
+            QMessageBox.information(
+                self,
+                "Some files were not added",
+                "These are not a supported type:\n\n" + "\n".join(skipped),
+            )
 
     def remove_selected_files(self) -> None:
         rows = sorted(
@@ -552,18 +658,30 @@ class MainWindow(QMainWindow):
         self.worker.failed.connect(self.extraction_failed)
         self.worker.start()
 
-    def extraction_finished(self, events: list[ExtractedEvent]) -> None:
+    def extraction_finished(self, events: list[ExtractedEvent], problems: list[str]) -> None:
         self.events.extend(events)
         self.refresh_event_table()
+        self.refresh_calendar_selector()
+        low = sum(1 for event in events if event.confidence < 0.6 or event.needs_review)
         self.statusBar().showMessage(
             f"Extracted {len(events)} candidate events."
         )
 
-        QMessageBox.information(
+        message = f"{len(events)} candidate events were found."
+        if low:
+            message += (
+                f"\n\n{low} of them are marked for checking (shown in amber or red). "
+                "Tick \"Show only events needing review\" on the Review tab to see just those."
+            )
+        else:
+            message += "\n\nReview the events before exporting."
+        if problems:
+            message += "\n\nThese files could not be read:\n" + "\n".join(problems)
+
+        (QMessageBox.warning if problems else QMessageBox.information)(
             self,
             "Extraction complete",
-            f"{len(events)} candidate events were found.\n\n"
-            "Review all events before exporting.",
+            message,
         )
 
     def extraction_failed(self, message: str) -> None:
@@ -585,7 +703,7 @@ class MainWindow(QMainWindow):
         if category and event.category.value != category:
             return False
 
-        if review_only and not event.needs_review:
+        if review_only and not (event.needs_review or event.confidence < 0.6):
             return False
 
         return True
@@ -619,11 +737,25 @@ class MainWindow(QMainWindow):
                 event.location,
                 event.category.value,
                 "; ".join(event.warnings),
+                confidence_label(event.confidence),
+                event.calendar_name or self.settings.get("default_calendar_name", "Family"),
             ]
+
+            if event.confidence < 0.6:
+                tint = QBrush(QColor(254, 226, 226))  # red: check this one
+            elif event.confidence < 0.8 or event.needs_review:
+                tint = QBrush(QColor(254, 243, 199))  # amber: worth a glance
+            else:
+                tint = None
 
             for column, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
                 item.setData(Qt.ItemDataRole.UserRole, event.id)
+                if tint is not None:
+                    item.setBackground(tint)
+                    item.setForeground(QBrush(QColor(17, 24, 39)))
+                if column == 10:
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
 
                 if column == 0:
                     item.setCheckState(
@@ -644,6 +776,8 @@ class MainWindow(QMainWindow):
 
         column = item.column()
         value = item.text().strip()
+        if column != 0:
+            event.confidence = 1.0  # the user has looked at and fixed it
 
         if column == 0:
             event.approved = item.checkState() == Qt.CheckState.Checked
@@ -666,6 +800,8 @@ class MainWindow(QMainWindow):
                 event.category = EventCategory(value)
             except ValueError:
                 pass
+        elif column == 11:
+            event.calendar_name = value or self.settings.get("default_calendar_name", "Family")
 
     def parse_user_date(self, value: str, event: ExtractedEvent):
         parsed = parse_date(
@@ -849,7 +985,41 @@ class MainWindow(QMainWindow):
             return [event for event in self.events if self.event_matches_filters(event)]
         return list(self.events)
 
+    def calendar_names(self) -> list[str]:
+        names = [self.settings.get("default_calendar_name", "Family")]
+        for calendar in self.settings.get("calendars", []):
+            names.append(calendar["name"] if isinstance(calendar, dict) else str(calendar))
+        names += [event.calendar_name for event in self.events if event.calendar_name]
+        return list(dict.fromkeys(name for name in names if name))
+
+    def refresh_calendar_selector(self) -> None:
+        previous = self.calendar_selector.currentData()
+        self.calendar_selector.clear()
+        self.calendar_selector.addItem("One combined calendar", "combined")
+        for name in self.calendar_names():
+            self.calendar_selector.addItem(name, name)
+        self.calendar_selector.addItem("Separate file for each calendar", "separate")
+        index = self.calendar_selector.findData(previous)
+        self.calendar_selector.setCurrentIndex(max(index, 0))
+
+    def open_export_folder(self) -> None:
+        export_dir = Path(self.settings.get("export_dir") or EXPORT_DIR)
+        export_dir.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(export_dir)))
+
     def export_calendar(self) -> None:
+        try:
+            self._export_calendar()
+        except Exception as error:
+            QMessageBox.critical(self, "Export failed", friendly_error(error))
+
+    def export_backup(self) -> None:
+        try:
+            self._export_backup()
+        except Exception as error:
+            QMessageBox.critical(self, "Backup failed", friendly_error(error))
+
+    def _export_calendar(self) -> None:
         approved = [
             event for event in self.events_for_export()
             if event.approved and event.start_date
@@ -893,6 +1063,7 @@ class MainWindow(QMainWindow):
                     output,
                     timezone_name,
                     calendar_name,
+                    combine_weekly=self.combine_weekly.isChecked(),
                 )
 
             QMessageBox.information(
@@ -913,7 +1084,13 @@ class MainWindow(QMainWindow):
 
         export_dir = Path(self.settings.get("export_dir") or EXPORT_DIR)
         output = export_dir / f"{calendar_name.replace(' ', '_')}.ics"
-        export_ics(approved, output, timezone_name, calendar_name)
+        export_ics(
+            approved,
+            output,
+            timezone_name,
+            calendar_name,
+            combine_weekly=self.combine_weekly.isChecked(),
+        )
 
         QMessageBox.information(
             self,
@@ -921,7 +1098,7 @@ class MainWindow(QMainWindow):
             f"Calendar saved to:\n{output}",
         )
 
-    def export_backup(self) -> None:
+    def _export_backup(self) -> None:
         export_dir = Path(self.settings.get("export_dir") or EXPORT_DIR)
         output = export_dir / "family_calendar_converter_backup.csv"
         export_csv(self.events_for_export(), output)
@@ -947,6 +1124,21 @@ class MainWindow(QMainWindow):
             "staff_names",
             [name.strip() for name in self.staff_names.text().split(",") if name.strip()],
         )
+        colours = {
+            calendar["name"]: calendar.get("color", "#2563EB")
+            for calendar in self.settings.get("calendars", [])
+            if isinstance(calendar, dict)
+        }
+        self.settings.set(
+            "calendars",
+            [
+                {"name": name.strip(), "color": colours.get(name.strip(), "#2563EB"), "enabled": True}
+                for name in self.calendar_list.text().split(",")
+                if name.strip()
+            ],
+        )
+        self.settings.set("default_calendar_name", self.default_calendar.text().strip() or "Family")
+        self.refresh_calendar_selector()
 
         QMessageBox.information(
             self,
