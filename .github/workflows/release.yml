@@ -52,6 +52,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          notes="CHANGELOG.md"
-          gh release create "$GITHUB_REF_NAME" release/* --title "Family Calendar Converter $GITHUB_REF_NAME" \
-            --notes "$(awk -v v="## ${GITHUB_REF_NAME#v}" '$0 ~ "^## " {p = index($0, v) == 1} p' "$notes")"
+          notes="$(awk -v v="## ${GITHUB_REF_NAME#v}" '$0 ~ "^## " {p = index($0, v) == 1} p' CHANGELOG.md)"
+          # The release may already exist (published from the GitHub website, which
+          # creates the tag): then just attach the files and fill in the notes.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release/* --clobber
+            gh release edit "$GITHUB_REF_NAME" --title "Family Calendar Converter $GITHUB_REF_NAME" --notes "$notes"
+          else
+            gh release create "$GITHUB_REF_NAME" release/* --title "Family Calendar Converter $GITHUB_REF_NAME" --notes "$notes"
+          fi
