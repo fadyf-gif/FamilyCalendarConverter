@@ -156,10 +156,15 @@ def extract_events(
             parsed = parse_date(line, preferred_date_format)
             if parsed.value:
                 # PDF line with title and date, or date-only line after a pending title.
-                title = pending_title or title_from_dated_line(line, fields)
+                # A line that carries its own title wins over a heading above it.
+                own_title, own_location = split_dated_line(line, fields)
+                if pending_title and not has_words(own_title):
+                    title, own_location = pending_title, ""
+                else:
+                    title = own_title
                 event = make_event(
                     title, parsed, line, source_file, page_number,
-                    preferred_date_format, line, "", "",
+                    preferred_date_format, line, own_location, "",
                 )
                 events.append(event)
                 last_event = event
@@ -213,7 +218,48 @@ def extract_events(
             if looks_like_title(line):
                 pending_title = clean_title(line)
 
+    for event in events:
+        event.confidence = score_confidence(event)
     return events
+
+
+IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".heic", ".webp")
+
+
+def score_confidence(event: ExtractedEvent) -> float:
+    """Rough 0-1 score of how likely the event was read correctly.
+
+    Used to sort and colour the review table so the user checks the shaky
+    events first instead of reading every row.
+    """
+    score = 1.0
+    title = (event.title or "").strip()
+    warnings = " ".join(event.warnings).lower()
+
+    if not title or title.lower() == "untitled event" or len(title) < 3:
+        score -= 0.3
+    else:
+        letters = sum(character.isalpha() for character in title)
+        if letters / max(len(title.replace(" ", "")), 1) < 0.5:
+            score -= 0.25  # mostly symbols or digits: probably an OCR slip
+
+    if "ambiguous" in warnings:
+        score -= 0.35
+    if (event.description or "").startswith("REVIEW"):
+        score -= 0.3
+    for warning in event.warnings:
+        lowered = warning.lower()
+        if "no time found" in lowered:
+            score -= 0.1
+        elif "ambiguous" not in lowered:
+            score -= 0.15
+
+    if event.end_date and event.start_date and event.end_date < event.start_date:
+        score -= 0.2
+    if (event.source_file or "").lower().endswith(IMAGE_SUFFIXES):
+        score -= 0.1  # read from a photo, not from text
+
+    return round(min(max(score, 0.05), 1.0), 2)
 
 
 def make_event(
@@ -301,6 +347,49 @@ def is_date_time_line(line: str, preferred_date_format: str = "auto") -> bool:
         parse_time_range(value)[0] is not None
         or re.sub(r"[\s-]+", "", value.lower()) == "allday"
     )
+
+
+WEEKDAY_PREFIX = re.compile(
+    r"^\s*(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(?:day|nesday|sday|rsday|urday)?\.?,?\s+",
+    re.IGNORECASE,
+)
+TIME_OR_ALL_DAY = re.compile(
+    r"\ball[\s-]?day\b"
+    r"|\b\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?\s*(?:-|\u2013|\u2014|to)\s*\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?"
+    r"|\b\d{1,2}:\d{2}\s*(?:[ap]\.?m\.?)?"
+    r"|\b\d{1,2}\s*[ap]\.?m\.?",
+    re.IGNORECASE,
+)
+
+
+def has_words(text: str) -> bool:
+    """True when the text holds a real title, not just a time or "All day"."""
+    text = TIME_OR_ALL_DAY.sub("", text)
+    return sum(character.isalpha() for character in text) >= 3 and text.strip() != "Untitled event"
+
+
+def split_dated_line(line: str, fields: list[str]) -> tuple[str, str]:
+    """Title and location from a one-line listing such as
+    "Monday, January 4, 2027  Soccer Practice  6:00 PM - 7:30 PM  Community Centre".
+
+    The title is what sits between the date and the time; whatever follows the
+    time is taken as the location.
+    """
+    title = title_from_dated_line(line, fields)
+    if len(fields) > 1:
+        return title, ""
+    title = WEEKDAY_PREFIX.sub("", title)
+    match = TIME_OR_ALL_DAY.search(title)
+    if not match:
+        return clean_title(title), ""
+    before = title[:match.start()].strip(" ,;:|-\u2013")
+    after = title[match.end():].strip(" ,;:|-\u2013")
+    if has_words(before):
+        location = after if after and len(after) <= 60 and not TIME_OR_ALL_DAY.search(after) else ""
+        return clean_title(before), location
+    if has_words(after):  # "6:00 PM Soccer Practice"
+        return clean_title(after), ""
+    return clean_title(title), ""
 
 
 def title_from_dated_line(line: str, fields: list[str]) -> str:

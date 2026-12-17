@@ -2,6 +2,7 @@ name: Build Windows Application
 
 on:
   workflow_dispatch:
+  workflow_call:
   push:
     branches:
       - main
@@ -18,75 +19,6 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-
-      - name: Reorganize uploaded files into folders
-        shell: bash
-        run: |
-          set -e
-          mkdir -p app/extraction app/export app/ui app/resources tests .github/workflows
-
-          move_file() {
-            if [ -f "$1" ]; then
-              mv -f "$1" "$2"
-              echo "Moved $1 to $2"
-            else
-              echo "WARNING: $1 was not found."
-            fi
-          }
-
-          move_file "main.py" "app/main.py"
-          move_file "models.py" "app/models.py"
-          move_file "settings.py" "app/settings.py"
-          move_file "date_parser.py" "app/extraction/date_parser.py"
-          move_file "document_reader.py" "app/extraction/document_reader.py"
-          move_file "event_extractor.py" "app/extraction/event_extractor.py"
-          move_file "duplicates.py" "app/extraction/duplicates.py"
-          move_file "grid_extractor.py" "app/extraction/grid_extractor.py"
-          move_file "csv_exporter.py" "app/export/csv_exporter.py"
-          move_file "ics_exporter.py" "app/export/ics_exporter.py"
-          move_file "main_window.py" "app/ui/main_window.py"
-          move_file "test_calendar_converter.py" "tests/test_calendar_converter.py"
-          move_file "app.ico" "app/resources/app.ico"
-          move_file "sample_calendar.py" "tests/sample_calendar.py"
-          move_file "test_cell_grid.py" "tests/test_cell_grid.py"
-
-          rm -f __init__.py "__init__ (1).py" "__init__ (2).py" "__init__ (3).py" "__init__ (4).py" "__init__ (5).py"
-
-          touch app/__init__.py
-          touch app/extraction/__init__.py
-          touch app/export/__init__.py
-          touch app/ui/__init__.py
-          touch tests/__init__.py
-
-          cat > app/resources/__init__.py <<'EOF'
-          from __future__ import annotations
-
-          import sys
-          from pathlib import Path
-
-
-          def get_resource_path(relative_path: str) -> Path:
-              if hasattr(sys, "_MEIPASS"):
-                  base = Path(sys._MEIPASS)
-              else:
-                  base = Path(__file__).resolve().parents[1]
-
-              return base / relative_path
-
-
-          def get_bundled_ocr_directory() -> Path:
-              return get_resource_path("ocr")
-
-
-          def get_bundled_tesseract_path() -> Path:
-              return get_bundled_ocr_directory() / "tesseract.exe"
-
-
-          def get_bundled_tessdata_directory() -> Path:
-              return get_bundled_ocr_directory() / "tessdata"
-          EOF
-
-          echo "Project folders were reorganized."
 
       - name: Install Python dependencies
         shell: pwsh
@@ -201,8 +133,9 @@ jobs:
       - name: Create Microsoft Store MSIX package
         shell: pwsh
         run: |
+          $version = (Get-Content VERSION -Raw).Trim() + ".0"
           $script = ".github/scripts/package-msix.ps1"
-          (Get-Content $script) -replace 'Version="1\.0\.0\.0"', 'Version="1.1.0.0"' | Set-Content $script
+          (Get-Content $script) -replace '(?<=\s)Version="\d+\.\d+\.\d+\.\d+"', "Version=`"$version`"" | Set-Content $script
           & .github/scripts/package-msix.ps1
           if ($LASTEXITCODE -ne 0) { throw "MSIX packaging script failed." }
 

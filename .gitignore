@@ -1,0 +1,25 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+build/
+dist/
+*.spec.bak
+.pytest_cache/
+
+# Generated during the builds
+app/resources/ocr/
+android/app/src/main/assets/
+android/.gradle/
+android/app/build/
+android/local.properties
+*.apk
+*.msix
+*.jks
+*.keystore
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,38 @@
+plugins { id "com.android.application" }
+
+// A release build is signed only when the signing key is supplied through
+// environment variables (GitHub secrets). Without them only the debug APK builds.
+def keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+
+android {
+    namespace "com.familycalendar.converter"
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.familycalendar.converter"
+        minSdk 26
+        targetSdk 34
+        versionCode 3
+        versionName "1.2.0"
+    }
+    signingConfigs {
+        if (keystorePath) {
+            release {
+                storeFile file(keystorePath)
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (keystorePath) signingConfig signingConfigs.release
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

@@ -1,0 +1,48 @@
+{
+  "events": [
+    {
+      "title": "Soccer Practice",
+      "date": "2027-01-04",
+      "start": "18:00",
+      "end": "19:30"
+    },
+    {
+      "title": "Piano Lesson",
+      "date": "2027-01-05",
+      "start": "16:00",
+      "end": "16:45"
+    },
+    {
+      "title": "PA Day - No School",
+      "date": "2027-01-15"
+    },
+    {
+      "title": "Dentist Appointment",
+      "date": "2027-01-19",
+      "start": "09:30",
+      "end": "10:15"
+    },
+    {
+      "title": "Swim Lesson",
+      "date": "2027-01-23",
+      "start": "10:00",
+      "end": "10:45"
+    },
+    {
+      "title": "Winter Concert",
+      "date": "2027-01-28",
+      "start": "18:30",
+      "end": "20:00"
+    },
+    {
+      "title": "Family Day",
+      "date": "2027-02-15"
+    },
+    {
+      "title": "Science Fair",
+      "date": "2027-02-24",
+      "start": "13:00",
+      "end": "15:00"
+    }
+  ]
+}

@@ -1,0 +1,180 @@
+{
+  "events": [
+    {
+      "title": "Pharmacy Shift \u2013 Jordan",
+      "date": "2026-06-28",
+      "start": "08:00",
+      "end": "16:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Morgan",
+      "date": "2026-06-28",
+      "start": "16:00",
+      "end": "00:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Jordan",
+      "date": "2026-06-29",
+      "start": "08:00",
+      "end": "16:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Morgan",
+      "date": "2026-06-29",
+      "start": "16:00",
+      "end": "00:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Jordan",
+      "date": "2026-06-30",
+      "start": "08:00",
+      "end": "16:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Morgan",
+      "date": "2026-06-30",
+      "start": "16:00",
+      "end": "00:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Jordan",
+      "date": "2026-07-01",
+      "start": "08:00",
+      "end": "16:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Morgan",
+      "date": "2026-07-01",
+      "start": "16:00",
+      "end": "00:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Jordan",
+      "date": "2026-07-02",
+      "start": "08:00",
+      "end": "16:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Morgan",
+      "date": "2026-07-02",
+      "start": "16:00",
+      "end": "00:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Jordan",
+      "date": "2026-07-03",
+      "start": "08:00",
+      "end": "16:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Morgan",
+      "date": "2026-07-03",
+      "start": "16:00",
+      "end": "00:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Jordan",
+      "date": "2026-07-04",
+      "start": "08:00",
+      "end": "16:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Morgan",
+      "date": "2026-07-04",
+      "start": "16:00",
+      "end": "00:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Jordan",
+      "date": "2026-07-05",
+      "start": "08:00",
+      "end": "16:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Morgan",
+      "date": "2026-07-05",
+      "start": "16:00",
+      "end": "00:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Jordan",
+      "date": "2026-07-06",
+      "start": "08:00",
+      "end": "16:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Morgan",
+      "date": "2026-07-06",
+      "start": "16:00",
+      "end": "00:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Jordan",
+      "date": "2026-07-07",
+      "start": "08:00",
+      "end": "16:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Morgan",
+      "date": "2026-07-07",
+      "start": "16:00",
+      "end": "00:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Jordan",
+      "date": "2026-07-08",
+      "start": "08:00",
+      "end": "16:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Morgan",
+      "date": "2026-07-08",
+      "start": "16:00",
+      "end": "00:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Jordan",
+      "date": "2026-07-09",
+      "start": "08:00",
+      "end": "16:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Morgan",
+      "date": "2026-07-09",
+      "start": "16:00",
+      "end": "00:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Jordan",
+      "date": "2026-07-10",
+      "start": "08:00",
+      "end": "16:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Morgan",
+      "date": "2026-07-10",
+      "start": "16:00",
+      "end": "00:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Jordan",
+      "date": "2026-07-11",
+      "start": "08:00",
+      "end": "16:00"
+    },
+    {
+      "title": "Pharmacy Shift \u2013 Morgan",
+      "date": "2026-07-11",
+      "start": "16:00",
+      "end": "00:00"
+    },
+    {
+      "title": "Canada Day",
+      "date": "2026-07-01"
+    }
+  ],
+  "staff_names": [
+    "Jordan",
+    "Morgan"
+  ]
+}
