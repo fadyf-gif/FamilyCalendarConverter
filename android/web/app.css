@@ -6,7 +6,10 @@ header { display: flex; gap: 12px; align-items: center; padding: 14px 16px 6px; 
 header img { width: 62px; height: 62px; border-radius: 14px; }
 h1 { margin: 0; font-size: 20px; } h1 span { color: var(--gold); }
 header p { margin: 2px 0 0; font-size: 12px; font-style: italic; color: #d5e2f5; }
-.banner { height: 96px; background: url(banner.jpg) center / cover; -webkit-mask-image: linear-gradient(transparent, #000 25%, #000 75%, transparent); mask-image: linear-gradient(transparent, #000 25%, #000 75%, transparent); }
+/* The strip keeps the photo's own shape (613 x 199), so on a phone the whole family
+   shows, heads and feet. On wide screens it stops growing at 170px and keeps the
+   upper part of the picture, where the heads are. Light fades blend it into the page. */
+.banner { width: 100%; aspect-ratio: 613 / 199; max-height: 170px; background: url(banner.jpg) 50% 30% / cover no-repeat; -webkit-mask-image: linear-gradient(transparent, #000 8%, #000 82%, transparent); mask-image: linear-gradient(transparent, #000 8%, #000 82%, transparent); }
 h2 { margin: 0 0 8px; font-size: 17px; }
 main { padding: 8px 14px; max-width: 640px; margin: auto; }
 section { display: flex; flex-direction: column; gap: 12px; }
