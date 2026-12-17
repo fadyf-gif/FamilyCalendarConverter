@@ -13,13 +13,14 @@ tests/fixtures/<short-name>/expected.json
 {
   "staff_names": ["Jordan", "Morgan"],
   "events": [
-    {"title": "Soccer Practice", "date": "2027-01-04", "start": "18:00", "end": "19:30"},
+    {"title": "Soccer Practice", "date": "2027-01-04", "start": "18:00", "end": "19:30", "location": "Community Centre"},
     {"title": "PA Day - No School", "date": "2027-01-15"}
   ]
 }
 ```
 
-Leave out `start` and `end` for all-day events. `staff_names` is optional and
+Leave out `start` and `end` for all-day events. Add `"location"` when the
+document gives one; it is then checked too. `staff_names` is optional and
 works like the Settings field.
 
 ## Adding a real sample (the most useful thing you can do)

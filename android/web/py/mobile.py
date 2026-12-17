@@ -30,9 +30,9 @@ from app.extraction import document_reader as D  # noqa: E402
 from app.extraction.event_extractor import extract_events  # noqa: E402
 
 
-def events(pages, name):
+def events(pages, name, date_format='auto'):
     found = []
-    for event in extract_events(pages, name, 'auto'):
+    for event in extract_events(pages, name, date_format or 'auto'):
         if not event.start_date:
             continue
         timed = bool(event.start_time) and not event.all_day
@@ -52,6 +52,8 @@ def events(pages, name):
             'rrule': event.recurrence_rule,
             'note': '; '.join(notes),
             'confidence': event.confidence,
+            'category': event.category.value,
+            'allDay': not timed,
         })
     return found
 
@@ -61,10 +63,7 @@ def sheet_pages(sheets):
     pages = []
     for name, rows in sheets:
         rows = [[str(value).strip() for value in row] for row in rows]
-        lines = D.month_grid_lines(rows, str(name))
-        if lines is None:
-            lines = list(D.structured_rows(rows, allow_grid=True))
-        pages.append('\n'.join(lines))
+        pages.append(D.table_page(rows, name))
     return pages
 
 
@@ -74,9 +73,10 @@ def csv_pages(text):
         delimiter = csv.Sniffer().sniff(text[:4096], delimiters=',;\t').delimiter
     except csv.Error:
         delimiter = ','
-    return ['\n'.join(' | '.join(value.strip() for value in row)
-                      for row in csv.reader(io.StringIO(text, newline=''), delimiter=delimiter)
-                      if any(value.strip() for value in row))]
+    rows = [[value.strip() for value in row]
+            for row in csv.reader(io.StringIO(text, newline=''), delimiter=delimiter)
+            if any(value.strip() for value in row)]
+    return [D.table_page(rows)]
 
 
 # ---- Word

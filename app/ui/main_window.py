@@ -397,12 +397,12 @@ class MainWindow(QMainWindow):
         controls.addWidget(self.review_filter)
         layout.addLayout(controls)
 
-        self.event_table = QTableWidget(0, 11)
+        self.event_table = QTableWidget(0, 12)
         self.event_table.setHorizontalHeaderLabels(
             [
                 "Approved", "Title", "Start date", "End date", "Start time",
                 "End time", "All day", "Location", "Category", "Warnings",
-                "Confidence",
+                "Confidence", "Calendar",
             ]
         )
         self.event_table.horizontalHeader().setStretchLastSection(True)
@@ -465,15 +465,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(heading)
 
         self.calendar_selector = QComboBox()
-        self.calendar_selector.addItem("One combined calendar", "combined")
-
-        for calendar in self.settings.get("calendars", []):
-            self.calendar_selector.addItem(calendar["name"], calendar["name"])
-
-        self.calendar_selector.addItem(
-            "Separate file for each calendar",
-            "separate",
-        )
+        self.refresh_calendar_selector()
 
         self.export_filtered = QCheckBox(
             "Export only events matching the current Review filters"
@@ -553,6 +545,12 @@ class MainWindow(QMainWindow):
         export_dir_row.addWidget(self.export_dir_box, 1)
         export_dir_row.addWidget(browse_export_dir)
 
+        self.calendar_list = QLineEdit(", ".join(self.calendar_names_from_settings()))
+        self.calendar_list.setPlaceholderText("Calendars you sort events into, separated by commas")
+        self.default_calendar = QLineEdit(self.settings.get("default_calendar_name", "Family"))
+
+        layout.addWidget(QLabel("Staff names on your schedules, separated by commas"))
+        layout.addWidget(self.staff_names)
         layout.addWidget(QLabel("Default timezone"))
         layout.addWidget(self.timezone_box)
         layout.addWidget(QLabel("Preferred numeric date format"))
@@ -561,6 +559,10 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.tesseract_path)
         layout.addWidget(QLabel("Folder for generated .ics and .csv files"))
         layout.addLayout(export_dir_row)
+        layout.addWidget(QLabel("Calendars (type a name in an event's Calendar column to use it)"))
+        layout.addWidget(self.calendar_list)
+        layout.addWidget(QLabel("Calendar for new events"))
+        layout.addWidget(self.default_calendar)
 
         save = QPushButton("Save settings")
         save.clicked.connect(self.save_settings)
@@ -568,6 +570,12 @@ class MainWindow(QMainWindow):
         layout.addStretch()
 
         return page
+
+    def calendar_names_from_settings(self) -> list[str]:
+        return [
+            calendar["name"] if isinstance(calendar, dict) else str(calendar)
+            for calendar in self.settings.get("calendars", [])
+        ]
 
     def choose_export_directory(self) -> None:
         folder = QFileDialog.getExistingDirectory(
@@ -653,6 +661,7 @@ class MainWindow(QMainWindow):
     def extraction_finished(self, events: list[ExtractedEvent], problems: list[str]) -> None:
         self.events.extend(events)
         self.refresh_event_table()
+        self.refresh_calendar_selector()
         low = sum(1 for event in events if event.confidence < 0.6 or event.needs_review)
         self.statusBar().showMessage(
             f"Extracted {len(events)} candidate events."
@@ -729,6 +738,7 @@ class MainWindow(QMainWindow):
                 event.category.value,
                 "; ".join(event.warnings),
                 confidence_label(event.confidence),
+                event.calendar_name or self.settings.get("default_calendar_name", "Family"),
             ]
 
             if event.confidence < 0.6:
@@ -790,6 +800,8 @@ class MainWindow(QMainWindow):
                 event.category = EventCategory(value)
             except ValueError:
                 pass
+        elif column == 11:
+            event.calendar_name = value or self.settings.get("default_calendar_name", "Family")
 
     def parse_user_date(self, value: str, event: ExtractedEvent):
         parsed = parse_date(
@@ -973,6 +985,23 @@ class MainWindow(QMainWindow):
             return [event for event in self.events if self.event_matches_filters(event)]
         return list(self.events)
 
+    def calendar_names(self) -> list[str]:
+        names = [self.settings.get("default_calendar_name", "Family")]
+        for calendar in self.settings.get("calendars", []):
+            names.append(calendar["name"] if isinstance(calendar, dict) else str(calendar))
+        names += [event.calendar_name for event in self.events if event.calendar_name]
+        return list(dict.fromkeys(name for name in names if name))
+
+    def refresh_calendar_selector(self) -> None:
+        previous = self.calendar_selector.currentData()
+        self.calendar_selector.clear()
+        self.calendar_selector.addItem("One combined calendar", "combined")
+        for name in self.calendar_names():
+            self.calendar_selector.addItem(name, name)
+        self.calendar_selector.addItem("Separate file for each calendar", "separate")
+        index = self.calendar_selector.findData(previous)
+        self.calendar_selector.setCurrentIndex(max(index, 0))
+
     def open_export_folder(self) -> None:
         export_dir = Path(self.settings.get("export_dir") or EXPORT_DIR)
         export_dir.mkdir(parents=True, exist_ok=True)
@@ -1095,6 +1124,21 @@ class MainWindow(QMainWindow):
             "staff_names",
             [name.strip() for name in self.staff_names.text().split(",") if name.strip()],
         )
+        colours = {
+            calendar["name"]: calendar.get("color", "#2563EB")
+            for calendar in self.settings.get("calendars", [])
+            if isinstance(calendar, dict)
+        }
+        self.settings.set(
+            "calendars",
+            [
+                {"name": name.strip(), "color": colours.get(name.strip(), "#2563EB"), "enabled": True}
+                for name in self.calendar_list.text().split(",")
+                if name.strip()
+            ],
+        )
+        self.settings.set("default_calendar_name", self.default_calendar.text().strip() or "Family")
+        self.refresh_calendar_selector()
 
         QMessageBox.information(
             self,

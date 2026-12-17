@@ -10,11 +10,11 @@ header p { margin: 2px 0 0; font-size: 12px; font-style: italic; color: #d5e2f5;
 h2 { margin: 0 0 8px; font-size: 17px; }
 main { padding: 8px 14px; max-width: 640px; margin: auto; }
 section { display: flex; flex-direction: column; gap: 12px; }
-button, input, textarea { font: inherit; color: inherit; }
+button, input, textarea, select { font: inherit; color: inherit; }
 button { background: #152f61; border: 1px solid #3a5d9c; border-radius: 10px; padding: 11px 14px; font-weight: 600; }
 button.primary { background: var(--blue); border-color: #4aa3ff; }
 button:disabled { opacity: .5; }
-input, textarea { width: 100%; background: #0c1d3d; border: 1px solid #34548e; border-radius: 8px; padding: 10px; }
+input, textarea, select { width: 100%; background: #0c1d3d; border: 1px solid #34548e; border-radius: 8px; padding: 10px; }
 input[type=checkbox] { width: 20px; height: 20px; flex: none; }
 label { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; color: var(--soft); }
 label.check { flex-direction: row; align-items: center; margin: 0; }
@@ -37,3 +37,15 @@ nav button.on { background: linear-gradient(90deg, #0a7cf5, #07409c); border-col
 dialog { width: min(92vw, 420px); background: #10254b; color: inherit; border: 1px solid var(--line); border-radius: 14px; }
 dialog::backdrop { background: #000a; }
 #calendars button { display: block; width: 100%; margin-bottom: 8px; text-align: left; }
+
+select { appearance: auto; }
+.row > label { margin-bottom: 0; }
+.row > label.check { flex: 0 0 auto; gap: 6px; }
+button.danger { background: #5c1620; border-color: #b33a4a; }
+.item.low { background: linear-gradient(90deg, #7a1d2b55, transparent 70%); border-left: 4px solid #ef4f63; padding-left: 8px; }
+.item.medium { background: linear-gradient(90deg, #7a5a1d44, transparent 70%); border-left: 4px solid var(--gold); padding-left: 8px; }
+#editor .row { margin-bottom: 10px; }
+#editor input:disabled { opacity: .45; }
+#export .card > * + * { margin-top: 8px; }
+#export button { width: 100%; }
+nav button { padding: 11px 6px; }

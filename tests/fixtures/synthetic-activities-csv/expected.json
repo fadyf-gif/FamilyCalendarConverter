@@ -4,13 +4,15 @@
       "title": "Soccer Practice",
       "date": "2027-01-04",
       "start": "18:00",
-      "end": "19:30"
+      "end": "19:30",
+      "location": "Community Centre"
     },
     {
       "title": "Piano Lesson",
       "date": "2027-01-05",
       "start": "16:00",
-      "end": "16:45"
+      "end": "16:45",
+      "location": "Music Studio"
     },
     {
       "title": "PA Day - No School",
@@ -20,19 +22,22 @@
       "title": "Dentist Appointment",
       "date": "2027-01-19",
       "start": "09:30",
-      "end": "10:15"
+      "end": "10:15",
+      "location": "Main Street Dental"
     },
     {
       "title": "Swim Lesson",
       "date": "2027-01-23",
       "start": "10:00",
-      "end": "10:45"
+      "end": "10:45",
+      "location": "Aquatic Centre"
     },
     {
       "title": "Winter Concert",
       "date": "2027-01-28",
       "start": "18:30",
-      "end": "20:00"
+      "end": "20:00",
+      "location": "School Gym"
     },
     {
       "title": "Family Day",
@@ -42,7 +47,8 @@
       "title": "Science Fair",
       "date": "2027-02-24",
       "start": "13:00",
-      "end": "15:00"
+      "end": "15:00",
+      "location": "Library"
     }
   ]
 }

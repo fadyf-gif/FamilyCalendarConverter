@@ -32,10 +32,13 @@ const tesseract = once(async () => {
   });
 });
 
+// "auto", "month_day" or "day_month", as in Settings; set by readFile for each file.
+let dateFormat = 'auto';
+
 async function toEvents(pages, name) {
   const { py, mobile } = await python();
   const list = py.toPy(pages);
-  const result = mobile.events(list, name);
+  const result = mobile.events(list, name, dateFormat);
   const events = result.toJs({ dict_converter: Object.fromEntries });
   list.destroy(); result.destroy();
   return events;
@@ -111,10 +114,90 @@ function scanOf(canvas, status) {
   };
 }
 
+// Angle (degrees) that makes a tilted photo's text rows horizontal; 0 when already straight.
+// Same method as skew_angle() in the desktop reader: the row-by-row count of dark
+// pixels has its sharpest peaks when the page is level.
+export function skewAngle(canvas, limit = 6) {
+  const scale = Math.min(1, 1000 / Math.max(canvas.width, canvas.height));
+  const w = Math.max(1, Math.round(canvas.width * scale));
+  const h = Math.max(1, Math.round(canvas.height * scale));
+  const small = canvasOf(w, h);
+  context(small).drawImage(canvas, 0, 0, w, h);
+  const data = context(small).getImageData(0, 0, w, h).data;
+  let sum = 0;
+  const gray = new Uint8Array(w * h);
+  for (let i = 0; i < gray.length; i++) {
+    gray[i] = (data[i * 4] * 299 + data[i * 4 + 1] * 587 + data[i * 4 + 2] * 114) / 1000;
+    sum += gray[i];
+  }
+  const threshold = Math.min(sum / gray.length - 30, 160);
+  const ink = canvasOf(w, h);
+  const inkData = context(ink).createImageData(w, h);
+  let dark = 0;
+  for (let i = 0; i < gray.length; i++) {
+    const on = gray[i] < threshold;
+    dark += on;
+    inkData.data[i * 4 + 3] = on ? 255 : 0;  // ink is opaque, paper transparent
+  }
+  if (dark / gray.length < 0.002) return 0;
+  context(ink).putImageData(inkData, 0, 0);
+
+  const work = canvasOf(w, h);
+  const sharpness = (angle) => {
+    const c = context(work);
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.clearRect(0, 0, w, h);
+    c.imageSmoothingEnabled = false;
+    c.translate(w / 2, h / 2);
+    c.rotate((-angle * Math.PI) / 180);  // positive = counter-clockwise, as in PIL
+    c.drawImage(ink, -w / 2, -h / 2);
+    const pixels = c.getImageData(0, 0, w, h).data;
+    let previous = 0, total = 0;
+    for (let y = 0; y < h; y++) {
+      let row = 0;
+      for (let x = 0; x < w; x++) row += pixels[(y * w + x) * 4 + 3] > 127;
+      if (y) total += (row - previous) ** 2;
+      previous = row;
+    }
+    return total;
+  };
+  const best = (from, to, step) => {
+    let top = from, score = -1;
+    for (let a = from; a <= to + 1e-9; a += step) {
+      const s = sharpness(a);
+      if (s > score) { score = s; top = a; }
+    }
+    return top;
+  };
+  const coarse = best(-limit, limit, 0.25);
+  const fine = best(coarse - 0.25, coarse + 0.25, 0.05);
+  return Math.abs(fine) >= 0.3 ? Math.round(fine * 100) / 100 : 0;
+}
+
+// A copy of the picture turned by the measured angle, on a white background.
+function straighten(canvas) {
+  let angle = 0;
+  try { angle = skewAngle(canvas); } catch { return canvas; }
+  if (!angle) return canvas;
+  const r = (angle * Math.PI) / 180;
+  const w = Math.ceil(Math.abs(canvas.width * Math.cos(r)) + Math.abs(canvas.height * Math.sin(r)));
+  const h = Math.ceil(Math.abs(canvas.width * Math.sin(r)) + Math.abs(canvas.height * Math.cos(r)));
+  const out = canvasOf(w, h);
+  const c = context(out);
+  c.fillStyle = '#fff';
+  c.fillRect(0, 0, w, h);
+  c.translate(w / 2, h / 2);
+  c.rotate(-r);
+  c.drawImage(canvas, -canvas.width / 2, -canvas.height / 2);
+  return out;
+}
+
 // One picture (photo, screenshot or scanned page): ruled staff grid first, then the general reader.
 async function readPicture(canvas, name, options) {
   const { status, progress } = options;
   let problem = null;
+  status('Straightening the picture…');
+  canvas = straighten(canvas);
   try {
     status('Looking for a staff schedule grid…');
     let image = fromRGBA(context(canvas).getImageData(0, 0, canvas.width, canvas.height));
@@ -236,6 +319,7 @@ async function kindOf(file) {
 }
 
 export async function readFile(file, options) {
+  dateFormat = options.dateFormat || 'auto';
   const kind = await kindOf(file);
   options.status('Preparing…');
   if (kind === 'image') return readImage(file, options);

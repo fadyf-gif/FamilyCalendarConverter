@@ -156,7 +156,14 @@ function findHeaders(lines) {
     if (groups.length && item[0] - groups.at(-1)[0][0] < 12) groups.at(-1).push(item);
     else groups.push([item]);
   }
-  return groups.filter((g) => g.length >= 3).map((g) => [g[0][0], Number(vote(g.map(([, f]) => [f, 1]))[0])]);
+  const headers = groups.map((g) => ({ top: g[0][0], size: g.length, first: Number(vote(g.map(([, f]) => [f, 1]))[0]) }));
+  const strong = headers.filter((h) => h.size >= 3);
+  if (!strong.length) return [];
+  // In a blurry or tilted photo OCR may read only two day names in a later week's
+  // header row. Two names that line up with the columns of a clearly read header
+  // are enough; otherwise that whole week would be dated as the week above it.
+  const offset = strong[0].first;
+  return headers.filter((h) => h.size >= 3 || (h.size === 2 && h.first === offset)).map((h) => [h.top, h.first]);
 }
 
 const DAY = 86400000;

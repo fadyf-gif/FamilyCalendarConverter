@@ -1045,16 +1045,25 @@ def read_docx(path: Path) -> list[str]:
     return ['\n'.join(chunks)] if chunks else []
 
 
+def table_page(rows, name=''):
+    """One page of text from spreadsheet-style rows (Excel sheet or CSV).
+
+    Shared by the desktop and the phone so both read tables the same way:
+    a month-grid calendar first, otherwise rows matched to their column headers.
+    """
+    lines = month_grid_lines(rows, str(name))
+    if lines is None:
+        lines = list(structured_rows(rows, allow_grid=True))
+    return '\n'.join(lines)
+
+
 def read_excel(path: Path) -> list[str]:
     workbook = pd.read_excel(path, sheet_name=None, header=None, dtype=str)
     pages = []
     for sheet_name, frame in workbook.items():
         rows = [['' if pd.isna(value) else str(value).strip() for value in row]
                 for row in frame.itertuples(index=False, name=None)]
-        lines = month_grid_lines(rows, str(sheet_name))
-        if lines is None:
-            lines = list(structured_rows(rows, allow_grid=True))
-        pages.append('\n'.join(lines))
+        pages.append(table_page(rows, sheet_name))
     return pages
 
 
@@ -1066,8 +1075,10 @@ def read_csv(path: Path) -> list[str]:
             delimiter = csv.Sniffer().sniff(sample, delimiters=',;\t').delimiter
         except csv.Error:
             delimiter = ','
-        return [' | '.join(value.strip() for value in row)
+        rows = [[value.strip() for value in row]
                 for row in csv.reader(handle, delimiter=delimiter) if any(value.strip() for value in row)]
+    # Same column matching as Excel, so Location/Notes columns are kept.
+    return [table_page(rows, path.stem)]
 
 
 def normalize_photo_cards(text):

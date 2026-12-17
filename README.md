@@ -7,13 +7,21 @@ Cozyla, Dragon Touch and other calendar apps.
 Everything runs on your own computer or phone. No account, subscription or
 online AI service is needed, and your documents are never uploaded.
 
+Both apps read files the same way (they share one copy of the reading code)
+and offer the same review and export tools:
+
 | | Windows | Android |
 |---|---|---|
-| PDF (including scanned) | ✓ | ✓ |
-| Word (.docx) | ✓ | ✓ |
-| Excel (.xlsx, .xls) and CSV | ✓ | ✓ |
-| Photos (JPG, PNG, TIFF) | ✓ | ✓ |
-| Adds events straight to the phone calendar | | ✓ |
+| PDF (including scanned), Word, Excel, CSV, photos (JPG, PNG, TIFF) | ✓ | ✓ |
+| Several files at once | ✓ (drag and drop) | ✓ |
+| Tilted photos straightened, confidence colours | ✓ | ✓ |
+| Search, category and "needs review" filters | ✓ | ✓ |
+| Edit every field, add events by hand, delete, undo | ✓ | ✓ |
+| Keep only shown / delete shown, duplicate check | ✓ | ✓ |
+| Sort events into calendars; one file per calendar | ✓ | ✓ |
+| .ics export (weekly repeats combined), CSV backup | ✓ | ✓ |
+| Time zone and date-format settings, staff names | ✓ | ✓ |
+| Adds events straight to the phone's calendar | | ✓ |
 
 ## Download
 

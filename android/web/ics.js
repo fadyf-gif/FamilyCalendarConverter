@@ -26,8 +26,28 @@ export function stableKey(...parts) {
   return value.toString(16).padStart(16, '0');
 }
 
-export const eventUid = (e, calendar = 'family') =>
-  stableKey(e.title.toLowerCase().split(/\s+/).filter(Boolean).join(' '), e.date, e.start || '', calendar);
+export const eventUid = (e, calendar = e.calendar || 'Family') =>
+  stableKey(e.title.toLowerCase().split(/\s+/).filter(Boolean).join(' '), e.date, e.start || '', calendar.toLowerCase());
+
+// Minutes that the zone is ahead of UTC at the given instant.
+function zoneOffset(zone, utcMillis) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }).formatToParts(new Date(utcMillis)).map((p) => [p.type, p.value]));
+  const asUtc = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour % 24, parts.minute, parts.second);
+  return (asUtc - utcMillis) / 60000;
+}
+
+// "2027-01-15" + "18:00" in a named zone -> "20270115T230000Z" (UTC), daylight time included.
+export function utcStamp(date, time, zone) {
+  const [y, m, d] = date.split('-').map(Number);
+  const [hh, mm] = time.split(':').map(Number);
+  const wall = Date.UTC(y, m - 1, d, hh, mm);
+  let utc = wall - zoneOffset(zone, wall) * 60000;
+  utc = wall - zoneOffset(zone, utc) * 60000;  // second pass settles daylight-time changes
+  return new Date(utc).toISOString().replace(/[-:]|\.\d+/g, '');
+}
 
 // Same rules as combine_weekly_repeats() on the desktop: an unbroken run of at
 // least four copies exactly a week apart becomes one weekly repeating event.
@@ -75,9 +95,14 @@ function fold(line) {
   return out.join('\r\n ');
 }
 
-export function toICS(events, { combine = true } = {}) {
+// zone: "" keeps local ("floating") times, which follow the phone; a name such as
+// "America/Toronto" fixes each time in that zone, as the desktop app does.
+export function toICS(events, { combine = true, zone = '', calendarName = '' } = {}) {
   const now = new Date().toISOString().replace(/[-:]|\.\d+/g, '');
   const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Family Calendar Converter//Android//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH'];
+  if (calendarName) lines.push(`X-WR-CALNAME:${escape(calendarName)}`);
+  if (zone) lines.push(`X-WR-TIMEZONE:${zone}`);
+  const when = (date, time) => (zone ? utcStamp(date, time, zone) : stamp(date, time));
   const used = new Map();
   const pairs = combine ? combineWeekly(events) : events.map((e) => [e, 1]);
   for (const [e, count] of pairs) {
@@ -87,9 +112,10 @@ export function toICS(events, { combine = true } = {}) {
     if (used.get(uid) > 1) uid = `${uid}-${used.get(uid)}`;
     lines.push('BEGIN:VEVENT', `UID:${uid}@familycalendarconverter`, `DTSTAMP:${now}`, `SUMMARY:${escape(e.title)}`);
     if (s.allDay) lines.push(`DTSTART;VALUE=DATE:${stamp(e.date)}`, `DTEND;VALUE=DATE:${stamp(s.endDate)}`);
-    else lines.push(`DTSTART:${stamp(e.date, e.start)}`, `DTEND:${stamp(s.endDate, s.end)}`);
+    else lines.push(`DTSTART:${when(e.date, e.start)}`, `DTEND:${when(s.endDate, s.end)}`);
     if (e.location) lines.push(`LOCATION:${escape(e.location)}`);
     if (e.description) lines.push(`DESCRIPTION:${escape(e.description)}`);
+    if (e.category) lines.push(`CATEGORIES:${escape(e.category)}`);
     if (e.rrule) lines.push(`RRULE:${e.rrule.replace(/^RRULE:/, '')}`);
     else if (count > 1) lines.push(`RRULE:FREQ=WEEKLY;COUNT=${count}`);
     lines.push('END:VEVENT');

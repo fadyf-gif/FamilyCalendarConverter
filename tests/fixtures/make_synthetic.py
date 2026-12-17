@@ -38,10 +38,12 @@ def long_date(day: date) -> str:
 
 def expected(items, staff=()) -> dict:
     events = []
-    for title, day, start, end, *_ in items:
+    for title, day, start, end, *rest in items:
         event = {"title": title, "date": day.isoformat()}
         if start:
             event.update(start=start, end=end)
+        if rest and rest[0]:
+            event["location"] = rest[0]
         events.append(event)
     data = {"events": events}
     if staff:

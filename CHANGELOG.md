@@ -22,6 +22,18 @@
 - **Android:** uses exactly the same parsing code as Windows (copied in at build
   time and checked), semicolons in titles are now escaped correctly, and long
   lines are folded as the calendar standard requires.
+- **Android now has every Windows feature:** several files at once (added to
+  the current list or as a new one), full editing (end date, all day, location,
+  category, calendar, notes), add and delete events, delete shown / keep only
+  shown with undo, duplicate check, category filter, an Export tab with one
+  combined calendar / one calendar / a file per calendar, CSV backup in the
+  desktop's format, and time-zone and date-format settings. Tilted photos are
+  straightened on the phone too, and a later week whose header row is only
+  partly readable is no longer given the first week's dates.
+- **Windows:** the staff-names box was missing from Settings and is back;
+  events have a Calendar column and Settings has a calendar list, so "Separate
+  file for each calendar" now produces more than one file.
+- **CSV files** keep their Location and Notes columns (they were dropped).
 - **For developers:** real folder layout committed, accuracy scorecard in
   `tests/fixtures` that fails the build if any sample is read worse, tests on
   every push and pull request, and tagged releases.

@@ -11,7 +11,8 @@ expected.json lists the events a person would type in by hand:
      "events": [{"title": "Swim lesson", "date": "2027-01-04",
                  "start": "18:00", "end": "19:00"}]}
 
-"start"/"end" are left out for all-day events. An extracted event counts as
+"start"/"end" are left out for all-day events; "location" is optional and,
+when given, must match too. An extracted event counts as
 correct when its date, start and end times match and its title is nearly the
 same (fuzzy match that forgives a letter or two of OCR noise, but not extra
 words such as the weekday or the time left in the title).
@@ -75,6 +76,8 @@ def _matches(expected: dict, event) -> bool:
         end = event.end_time.strftime("%H:%M") if event.end_time else ""
         if end != expected["end"]:
             return False
+    if expected.get("location") and fuzz.ratio(_title(expected["location"]), _title(event.location or "")) < TITLE_MATCH:
+        return False
     wanted, got = _title(expected["title"]), _title(event.title)
     return fuzz.token_sort_ratio(wanted, got) >= TITLE_MATCH
 
