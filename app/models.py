@@ -37,6 +37,8 @@ class ExtractedEvent:
     source_file: str = ""
     source_page: Optional[int] = None
     raw_text: str = ""
+    # 0-1: how sure the reader is that this event was read correctly.
+    confidence: float = 1.0
 
     @property
     def is_multi_day(self) -> bool:
@@ -78,4 +80,9 @@ class ExtractedEvent:
             ]
 
         data["warnings"] = warnings
-        return cls(**data)
+        try:
+            data["confidence"] = float(data.get("confidence", 1.0) or 1.0)
+        except (TypeError, ValueError):
+            data["confidence"] = 1.0
+        known = cls.__dataclass_fields__
+        return cls(**{key: value for key, value in data.items() if key in known})

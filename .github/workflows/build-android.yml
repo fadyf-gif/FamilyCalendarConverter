@@ -2,9 +2,12 @@ name: Build Android APK
 
 on:
   workflow_dispatch:
+  workflow_call:
   push:
     paths:
-      - android.zip
+      - android/**
+      - app/models.py
+      - app/extraction/**
       - .github/workflows/build-android.yml
 
 jobs:
@@ -22,18 +25,38 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
-      - name: Unpack the Android project
-        run: unzip -q android.zip -d android
-      - name: Add the text reader and libraries
+      - name: Add the text reader, libraries and the shared parsing code
         run: |
           pip install rapidocr==3.10.1 onnxruntime
           npm install --prefix "$RUNNER_TEMP/web" onnxruntime-web@1.20.1 pdfjs-dist@4.10.38 pyodide@0.27.7 tesseract.js@5.1.1 tesseract.js-core@5.1.1 @tesseract.js-data/eng@1.0.0 xlsx@0.18.5
           python android/prepare.py "$RUNNER_TEMP/web/node_modules"
+      - name: Check the phone uses the same parsing code as the desktop
+        run: |
+          for f in models.py extraction/date_parser.py extraction/event_extractor.py extraction/document_reader.py; do
+            cmp "app/$f" "android/app/src/main/assets/py/$(basename $f)"
+          done
+      - name: Unpack the signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        if: env.KEYSTORE_BASE64 != ''
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
       - name: Build the APK
         working-directory: android
-        run: gradle assembleDebug --no-daemon
-      - name: Name the APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk FamilyCalendarConverter.apk
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_PATH" ]; then
+            gradle assembleRelease --no-daemon
+            cp app/build/outputs/apk/release/app-release.apk ../FamilyCalendarConverter.apk
+          else
+            echo "::warning::No signing key secrets set, so this is a debug build. See RELEASING.md."
+            gradle assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk ../FamilyCalendarConverter.apk
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: FamilyCalendarConverter-apk

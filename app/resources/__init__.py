@@ -6,9 +6,11 @@ from pathlib import Path
 
 def get_resource_path(relative_path: str) -> Path:
     if hasattr(sys, "_MEIPASS"):
-        base = Path(sys._MEIPASS)
+        base = Path(sys._MEIPASS)  # the packaged app (see build_windows.spec)
     else:
-        base = Path(__file__).resolve().parents[1]
+        # Running from source: the icon and the OCR folder the build downloads
+        # both live next to this file, in app/resources.
+        base = Path(__file__).resolve().parent
 
     return base / relative_path
 

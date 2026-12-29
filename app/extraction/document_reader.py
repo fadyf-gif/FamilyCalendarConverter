@@ -16,13 +16,13 @@ import fitz
 import pandas as pd
 import pytesseract
 from docx import Document
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageSequence
 
 from app.extraction.date_parser import MONTHS, parse_date, parse_time_range
 from app.extraction.grid_extractor import read_schedule_grid
 from app.resources import get_bundled_tesseract_path, get_bundled_tessdata_directory
 
-SUPPORTED_EXTENSIONS = {'.pdf', '.docx', '.xlsx', '.xls', '.csv', '.jpg', '.jpeg', '.png'}
+SUPPORTED_EXTENSIONS = {'.pdf', '.docx', '.xlsx', '.xls', '.csv', '.jpg', '.jpeg', '.png', '.tif', '.tiff'}
 
 WEEKDAY_PREFIXES = {'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'}
 MONTH_YEAR = re.compile(
@@ -112,8 +112,23 @@ def event_line(title, day, start='', end='', location='', description='', end_da
     return ' | '.join(re.sub(r'\s+', ' ', value.replace('|', ' / ')).strip() for value in values)
 
 
+COLUMN_ALIASES = {
+    'start': 'start time', 'starts': 'start time', 'begins': 'start time', 'from': 'start time',
+    'end': 'end time', 'ends': 'end time', 'finish': 'end time', 'until': 'end time',
+    'place': 'location', 'where': 'location', 'address': 'location',
+    'notes': 'description', 'details': 'description',
+    'event title': 'event', 'what': 'event',
+}
+
+
 def header(value):
     return ' '.join(value.casefold().strip().rstrip(':').split())
+
+
+def column_name(value):
+    """Header text with common synonyms mapped to the names the reader knows."""
+    name = header(value)
+    return COLUMN_ALIASES.get(name, name)
 
 
 def structured_rows(rows, allow_grid=False):
@@ -122,7 +137,7 @@ def structured_rows(rows, allow_grid=False):
     role_titles = []
     roster = False
     for row in rows:
-        names = [header(cell) for cell in row]
+        names = [column_name(cell) for cell in row]
         if 'date' in names or 'start date' in names:
             if any(name in names for name in EVENT_COLUMNS):
                 columns, roster, grid_titles = names, False, []
@@ -1030,16 +1045,25 @@ def read_docx(path: Path) -> list[str]:
     return ['\n'.join(chunks)] if chunks else []
 
 
+def table_page(rows, name=''):
+    """One page of text from spreadsheet-style rows (Excel sheet or CSV).
+
+    Shared by the desktop and the phone so both read tables the same way:
+    a month-grid calendar first, otherwise rows matched to their column headers.
+    """
+    lines = month_grid_lines(rows, str(name))
+    if lines is None:
+        lines = list(structured_rows(rows, allow_grid=True))
+    return '\n'.join(lines)
+
+
 def read_excel(path: Path) -> list[str]:
     workbook = pd.read_excel(path, sheet_name=None, header=None, dtype=str)
     pages = []
     for sheet_name, frame in workbook.items():
         rows = [['' if pd.isna(value) else str(value).strip() for value in row]
                 for row in frame.itertuples(index=False, name=None)]
-        lines = month_grid_lines(rows, str(sheet_name))
-        if lines is None:
-            lines = list(structured_rows(rows, allow_grid=True))
-        pages.append('\n'.join(lines))
+        pages.append(table_page(rows, sheet_name))
     return pages
 
 
@@ -1051,8 +1075,10 @@ def read_csv(path: Path) -> list[str]:
             delimiter = csv.Sniffer().sniff(sample, delimiters=',;\t').delimiter
         except csv.Error:
             delimiter = ','
-        return [' | '.join(value.strip() for value in row)
+        rows = [[value.strip() for value in row]
                 for row in csv.reader(handle, delimiter=delimiter) if any(value.strip() for value in row)]
+    # Same column matching as Excel, so Location/Notes columns are kept.
+    return [table_page(rows, path.stem)]
 
 
 def normalize_photo_cards(text):
@@ -1458,7 +1484,48 @@ def read_cell_grid(image, staff_names=()):
     return [item[2] for item in found]
 
 
+def skew_angle(image, limit=6.0):
+    """Angle in degrees that makes the text lines of a photo horizontal.
+
+    Text rows produce sharp peaks in the row-by-row count of dark pixels; that
+    profile is sharpest when the page is straight, so the best of a sweep of
+    small rotations is the correction. 0 when the photo is already straight.
+    """
+    import numpy as np
+
+    small = ImageOps.grayscale(image)
+    small.thumbnail((1000, 1000))
+    pixels = np.asarray(small, dtype=np.uint8)
+    threshold = min(int(pixels.mean()) - 30, 160)
+    ink = Image.fromarray(((pixels < threshold) * 255).astype(np.uint8))
+    if np.asarray(ink).mean() < 0.5:  # (almost) blank page
+        return 0.0
+
+    def sharpness(angle):
+        rows = np.asarray(ink.rotate(angle, resample=Image.Resampling.NEAREST, fillcolor=0),
+                          dtype=np.float32).sum(axis=1)
+        return float(np.square(np.diff(rows)).sum())
+
+    best = max(np.arange(-limit, limit + 0.001, 0.25), key=sharpness)
+    best = max(np.arange(best - 0.25, best + 0.251, 0.05), key=sharpness)
+    return float(round(best, 2)) if abs(best) >= 0.3 else 0.0
+
+
+def straighten(image):
+    """Rotate a tilted photo so its rows and columns line up with the axes."""
+    image = ImageOps.exif_transpose(image)
+    try:
+        angle = skew_angle(image)
+    except Exception:  # never let straightening stop the read
+        return image
+    if not angle:
+        return image
+    return image.convert('RGB').rotate(angle, resample=Image.Resampling.BICUBIC,
+                                       expand=True, fillcolor='white')
+
+
 def ocr_image(image, language, staff_names=()):
+    image = straighten(image)
     grid_lines = read_cell_grid(image, staff_names)
     if grid_lines:
         return '\n'.join(grid_lines)
@@ -1532,7 +1599,10 @@ def ocr_image(image, language, staff_names=()):
 
 def read_image(path: Path, ocr_language: str, staff_names: tuple = ()) -> str:
     with Image.open(path) as image:
-        text = ocr_image(image, ocr_language, staff_names)
+        # A TIFF may hold several pages.
+        text = '\n'.join(ocr_image(frame.convert('RGB') if image.format == 'TIFF' else frame,
+                                   ocr_language, staff_names)
+                         for frame in ImageSequence.Iterator(image))
     if not text.strip():
         raise ValueError(f'OCR could not read any text from {path.name}. Try a sharper image or larger text.')
     return text

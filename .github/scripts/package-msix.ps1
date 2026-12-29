@@ -208,6 +208,12 @@ if ($identity.Name -ne "MaplebyteSoftware.FamilyCalendarConverter" -or
     $unpackedManifest.Package.Properties.PublisherDisplayName -ne "Maplebyte Software") {
     throw "The unpacked MSIX does not contain the expected Microsoft Store identity."
 }
+# The Store rejects a second upload with a version it has already seen, so the
+# package must carry the version in the VERSION file (e.g. 1.3.0 -> 1.3.0.0).
+if ($env:FCC_MSIX_VERSION -and $identity.Version -ne $env:FCC_MSIX_VERSION) {
+    throw "The MSIX version is $($identity.Version) but VERSION says $env:FCC_MSIX_VERSION."
+}
+Write-Host "MSIX version: $($identity.Version)"
 foreach ($relativePath in $requiredPayloads) {
     if (-not (Test-Path -LiteralPath (Join-Path $validationRoot $relativePath) -PathType Leaf)) {
         throw "The final MSIX is missing a required file: $relativePath"

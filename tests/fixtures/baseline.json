@@ -1,0 +1,30 @@
+{
+  "synthetic-activities-csv": {
+    "precision": 1.0,
+    "recall": 1.0
+  },
+  "synthetic-activities-docx": {
+    "precision": 1.0,
+    "recall": 1.0
+  },
+  "synthetic-activities-xlsx": {
+    "precision": 1.0,
+    "recall": 1.0
+  },
+  "synthetic-newsletter-pdf": {
+    "precision": 1.0,
+    "recall": 1.0
+  },
+  "synthetic-rota-photo-clean": {
+    "precision": 1.0,
+    "recall": 1.0
+  },
+  "synthetic-rota-photo-shadow": {
+    "precision": 1.0,
+    "recall": 1.0
+  },
+  "synthetic-rota-photo-tilted": {
+    "precision": 1.0,
+    "recall": 1.0
+  }
+}

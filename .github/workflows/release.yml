@@ -1,0 +1,63 @@
+name: Release
+
+# Push a tag such as v1.2.0 to build both apps and publish them as a GitHub Release.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  check-version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag must match the VERSION file
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          file="$(tr -d '[:space:]' < VERSION)"
+          if [ "$tag" != "$file" ]; then
+            echo "::error::Tag v$tag does not match VERSION ($file). Update VERSION, version.txt and android/app/build.gradle first."
+            exit 1
+          fi
+
+  windows:
+    needs: check-version
+    uses: ./.github/workflows/build-windows.yml
+
+  android:
+    needs: check-version
+    uses: ./.github/workflows/build-android.yml
+    secrets: inherit
+
+  publish:
+    needs: [windows, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Package the files
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir release
+          (cd artifacts/FamilyCalendarConverter-Windows && zip -qr "../../release/FamilyCalendarConverter-Windows-$version.zip" .)
+          cp artifacts/FamilyCalendarConverter-apk/FamilyCalendarConverter.apk "release/FamilyCalendarConverter-$version.apk"
+          cp artifacts/FamilyCalendarConverter-MSIX/FamilyCalendarConverter.msix "release/FamilyCalendarConverter-$version.msix"
+          ls -l release
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="$(awk -v v="## ${GITHUB_REF_NAME#v}" '$0 ~ "^## " {p = index($0, v) == 1} p' CHANGELOG.md)"
+          # The release may already exist (published from the GitHub website, which
+          # creates the tag): then just attach the files and fill in the notes.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release/* --clobber
+            gh release edit "$GITHUB_REF_NAME" --title "Family Calendar Converter $GITHUB_REF_NAME" --notes "$notes"
+          else
+            gh release create "$GITHUB_REF_NAME" release/* --title "Family Calendar Converter $GITHUB_REF_NAME" --notes "$notes"
+          fi

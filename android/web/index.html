@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'">
+<title>Family Calendar Converter</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <img src="logo.jpg" alt="">
+  <div><h1>Family Calendar <span>Converter</span></h1><p>Professional schedule-to-calendar conversion</p></div>
+</header>
+<div class="banner"></div>
+
+<main>
+  <section id="home">
+    <button id="drop">
+      <b>&#8679;</b>
+      <strong>Choose your files</strong>
+      <span>Photo, PDF, Word, Excel or CSV. You can pick several at once.</span>
+    </button>
+    <p id="tip" class="card" hidden>Before your first file, add your staff names in Settings. Names are read much more accurately with them.</p>
+    <input id="file" type="file" multiple hidden>
+    <div id="busy" class="card" hidden><p id="status">Reading…</p><progress id="progress" max="1" value="0"></progress><p class="hint">This can take a few minutes. Keep the app open.</p></div>
+    <div class="card"><h2>Recent Activity</h2><div id="history"></div></div>
+  </section>
+
+  <section id="review" hidden>
+    <input id="search" type="search" placeholder="Search title, place or notes, e.g. your name">
+    <div class="row">
+      <select id="categoryFilter" aria-label="Category"><option value="">All categories</option></select>
+      <label class="check"><input id="onlyReview" type="checkbox"> Needs review</label>
+    </div>
+    <div class="row"><button id="all">Select shown</button><button id="none">Clear shown</button></div>
+    <div class="row"><button id="add">Add event</button><button id="duplicates">Check duplicates</button></div>
+    <div class="row">
+      <button id="deleteShown">Delete shown</button><button id="keepShown">Keep only shown</button><button id="undo" disabled>Undo</button>
+    </div>
+    <p id="summary" class="hint"></p>
+    <div id="events"></div>
+    <div class="actions"><button id="toCalendar" class="primary">Add to phone calendar</button><button id="goExport">Export…</button></div>
+  </section>
+
+  <section id="export" hidden>
+    <div class="card">
+      <h2>Export selected events</h2>
+      <label>Calendar output<select id="exportMode"></select></label>
+      <label class="check"><input id="exportFiltered" type="checkbox" checked> Only events shown by the Review filters</label>
+      <label class="check"><input id="combineWeekly" type="checkbox" checked> Combine events that repeat every week into one repeating event</label>
+      <p class="hint">Four or more identical events exactly a week apart become one weekly event. They look the same in your calendar and are easier to change later.</p>
+      <p id="exportCount" class="hint"></p>
+      <button id="toFile" class="primary">Save .ics calendar</button>
+      <button id="toCsv">Save CSV backup</button>
+      <button id="toCalendar2">Add to phone calendar</button>
+    </div>
+  </section>
+
+  <section id="settings" hidden>
+    <div class="card">
+      <label>Staff names, separated by commas (one spelling per person)<textarea id="staff" rows="4"></textarea></label>
+      <label>Shift title prefix<input id="prefix"></label>
+      <label>Time zone for timed events<select id="timezone"></select></label>
+      <label>Numeric dates such as 03/04/2027 mean<select id="dateFormat">
+        <option value="auto">Work it out from the document</option>
+        <option value="month_day">Month first (March 4)</option>
+        <option value="day_month">Day first (3 April)</option>
+      </select></label>
+      <label>Calendars, one per line<textarea id="calendarList" rows="5"></textarea></label>
+      <label>Calendar for new events<input id="defaultCalendar"></label>
+      <button id="save" class="primary">Save settings</button>
+      <p class="hint">Your schedules are read on this phone and are not uploaded.</p>
+    </div>
+    <div class="card">
+      <p class="hint">If files will not open, run this and send a screenshot of the result.</p>
+      <button id="check">Run self-check</button>
+      <div id="checks"></div>
+    </div>
+  </section>
+</main>
+
+<nav>
+  <button data-page="home" class="on">Home</button>
+  <button data-page="review">Review</button>
+  <button data-page="export">Export</button>
+  <button data-page="settings">Settings</button>
+</nav>
+
+<dialog id="editor">
+  <form method="dialog">
+    <label>Title<input id="eTitle" required></label>
+    <div class="row">
+      <label>Date<input id="eDate" type="date" required></label>
+      <label>End date<input id="eEndDate" type="date"></label>
+    </div>
+    <label class="check"><input id="eAllDay" type="checkbox"> All day</label>
+    <div class="row">
+      <label>Start<input id="eStart" type="time"></label>
+      <label>End<input id="eEnd" type="time"></label>
+    </div>
+    <label>Location<input id="eLocation"></label>
+    <div class="row">
+      <label>Category<select id="eCategory"></select></label>
+      <label>Calendar<input id="eCalendar" list="calendarNames"></label>
+    </div>
+    <datalist id="calendarNames"></datalist>
+    <label>Notes<textarea id="eDescription" rows="2"></textarea></label>
+    <label class="check"><input id="eInclude" type="checkbox"> Approved for export</label>
+    <div class="row">
+      <button value="delete" id="eDelete" formnovalidate class="danger">Delete</button>
+      <button value="cancel" formnovalidate>Cancel</button>
+      <button value="ok" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="picker"><h2>Choose a calendar</h2><div id="calendars"></div><button id="closePicker">Cancel</button></dialog>
+<script type="module" src="app.js"></script>
+</body>
+</html>
