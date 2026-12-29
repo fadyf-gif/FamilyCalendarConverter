@@ -3,9 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QEvent, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QIcon
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QFileDialog,
@@ -28,6 +29,7 @@ from app.resources import get_resource_path
 from app.settings import AppSettings, EXPORT_DIR
 from app.extraction.date_parser import parse_date, parse_time
 from app.extraction.document_reader import SUPPORTED_EXTENSIONS, read_document
+from app.ui.title_bar import FramelessResizer, TitleBar, enable_windows_shadow
 from app.extraction.event_extractor import extract_events
 from app.extraction.duplicates import find_duplicates
 from app.export.ics_exporter import export_ics
@@ -139,6 +141,21 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("Family Calendar Converter")
         self.setWindowIcon(QIcon(str(get_resource_path("app.ico"))))
+
+        # Our own title bar replaces the Windows one so the minimise, maximise and
+        # close buttons sit inside the window in the app's colours. The min/max
+        # flags keep taskbar minimise/restore and the window menu working.
+        self.setWindowFlags(
+            Qt.WindowType.Window
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowSystemMenuHint
+            | Qt.WindowType.WindowMinMaxButtonsHint
+            | Qt.WindowType.WindowCloseButtonHint
+        )
+        self.title_bar = TitleBar(self, "Family Calendar Converter", self.windowIcon())
+        self.setMenuWidget(self.title_bar)
+        self.resizer = FramelessResizer(self)
+        QApplication.instance().installEventFilter(self.resizer)
         self.resize(1440, 900)
         self.setMinimumSize(1080, 720)
         self.setStatusBar(QStatusBar())
@@ -175,6 +192,12 @@ class MainWindow(QMainWindow):
         tabs.addTab(self.build_settings_page(), "04  SETTINGS")
         shell_layout.addWidget(tabs, 1)
         self.setCentralWidget(shell)
+        enable_windows_shadow(self)
+
+    def changeEvent(self, event) -> None:  # noqa: N802 (Qt name)
+        if event.type() in (QEvent.Type.WindowStateChange, QEvent.Type.ActivationChange):
+            self.title_bar.update_state()
+        super().changeEvent(event)
 
 
     @staticmethod
@@ -189,6 +212,22 @@ class MainWindow(QMainWindow):
             #appHeader {
                 background: transparent;
                 border: none;
+            }
+            #titleBar {
+                background: #0b1019;
+                border-bottom: 1px solid #172334;
+            }
+            #titleBar QLabel {
+                background: transparent;
+            }
+            #titleText {
+                color: #c7d5e6;
+                font-size: 9pt;
+                font-weight: 600;
+                letter-spacing: 0.3px;
+            }
+            #titleText[active="false"] {
+                color: #5d6f86;
             }
             #eyebrow {
                 color: #70aefc;

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Windows:** the minimise, maximise and close buttons are now part of the app,
+  in its dark theme, in a title bar drawn inside the window instead of the
+  standard Windows one. Dragging the bar moves the window (drag to a screen
+  edge to snap), double-clicking it maximises or restores, and the window edges
+  and corners still resize it. The Windows shadow and, on Windows 11, rounded
+  corners are kept.
+- The app icon now also shows when running from source (it was looked up in
+  the wrong folder).
+
 ## 1.2.0
 
 - **Calendar files:** all-day events are written correctly (the date tag was
