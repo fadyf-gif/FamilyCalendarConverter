@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Windows: the redesigned interface is back.** The deep-blue design with the
+  family banner, sidebar (Home, Extract Schedule, Review Events, Export
+  Calendar, Settings, Help & Support, About), drop zone and Recent Activity
+  only existed on the design/claude-redesign branch and was missing from
+  1.2.0, which was built on the older screen from main. 1.2.0's features are
+  now part of the redesign: confidence colours and Confidence/Calendar columns
+  in Review, weekly-repeat combining and Open export folder in Export, the
+  calendar list in Settings, plain-language errors, one unreadable file no
+  longer stopping the others, and duplicate files skipped when added.
 - **Windows:** the minimise, maximise and close buttons are now part of the app,
   in its dark theme, in a title bar drawn inside the window instead of the
   standard Windows one. Dragging the bar moves the window (drag to a screen

@@ -17,13 +17,13 @@ from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QLabel, QWidget
 TITLE_BAR_HEIGHT = 40
 RESIZE_MARGIN = 6  # pixels at each window edge that start a resize
 
-# Same palette as MainWindow.premium_stylesheet().
+# Same palette as MainWindow.premium_stylesheet() (the deep-blue redesign).
 COLOURS = {
-    "bar": "#0b1019",
-    "glyph": "#c7d5e6",
-    "glyph_inactive": "#5d6f86",
-    "hover": "#1a293b",
-    "pressed": "#233a55",
+    "bar": "#08142b",
+    "glyph": "#c3d8fb",
+    "glyph_inactive": "#5f7499",
+    "hover": "#17356b",
+    "pressed": "#10264f",
     "close_hover": "#c42b1c",
     "close_pressed": "#9b2216",
 }
@@ -255,7 +255,7 @@ def enable_windows_shadow(window: QWidget) -> None:
         round_corners = ctypes.c_int(2)  # DWMWCP_ROUND
         dwmapi.DwmSetWindowAttribute(wintypes.HWND(hwnd), 33, ctypes.byref(round_corners),  # DWMWA_WINDOW_CORNER_PREFERENCE
                                      ctypes.sizeof(round_corners))
-        caption = ctypes.c_int(0x004A3626)  # COLORREF (0x00BBGGRR) of the theme's border #26364a
+        caption = ctypes.c_int(0x00854A2B)  # COLORREF (0x00BBGGRR) of the theme's border #2b4a85
         dwmapi.DwmSetWindowAttribute(wintypes.HWND(hwnd), 34, ctypes.byref(caption),  # DWMWA_BORDER_COLOR
                                      ctypes.sizeof(caption))
     except Exception:
