@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
 
 - **Windows: the redesigned interface is back.** The deep-blue design with the
   family banner, sidebar (Home, Extract Schedule, Review Events, Export

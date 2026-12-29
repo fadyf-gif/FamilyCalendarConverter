@@ -603,7 +603,7 @@ class MainWindow(QMainWindow):
 
     def build_about_page(self) -> QWidget:
         return self.build_text_page("About", (
-            "<h3>Family Calendar Converter</h3><p>Version 1.2</p>"
+            "<h3>Family Calendar Converter</h3><p>Version 1.3</p>"
             "<p>Your documents are processed on this computer and are not uploaded. "
             "Recent results are also stored on this computer, in your "
             "FamilyCalendarConverter folder.</p>"

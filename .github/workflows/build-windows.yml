@@ -134,6 +134,7 @@ jobs:
         shell: pwsh
         run: |
           $version = (Get-Content VERSION -Raw).Trim() + ".0"
+          $env:FCC_MSIX_VERSION = $version
           $script = ".github/scripts/package-msix.ps1"
           (Get-Content $script) -replace '(?<=\s)Version="\d+\.\d+\.\d+\.\d+"', "Version=`"$version`"" | Set-Content $script
           & .github/scripts/package-msix.ps1
