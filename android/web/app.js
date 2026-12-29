@@ -81,7 +81,8 @@ const filterActive = () => Boolean($('search').value.trim() || $('categoryFilter
 function level(e) {
   const c = e.confidence ?? 1;
   if (c < 0.6) return ['low', `Low confidence (${Math.round(c * 100)}%)`];
-  if (c < 0.8 || e.note) return ['medium', `Medium confidence (${Math.round(c * 100)}%)`];
+  if (c < 0.8) return ['medium', `Medium confidence (${Math.round(c * 100)}%)`];
+  if (e.note) return ['medium', ''];  // amber; the "Check:" line says why
   return ['', ''];
 }
 
